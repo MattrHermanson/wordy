@@ -7,11 +7,25 @@ authors = [
     { name = "MattrHermanson", email = "matth2004@outlook.com" }
 ]
 requires-python = ">=3.15"
-dependencies = []
+dependencies = [
+    "customtkinter>=6.0.0",
+    "datasets>=5.2.0",
+    "librosa>=1.0.1",
+    "pip>=26.3",
+    "pyannote-audio>=4.2.0",
+    "torch>=2.15.0",
+    "transformers>=5.26.0",
+]
 
 [project.scripts]
-wordy = "wordy:main"
+main = "wordy.main:main"
 
 [build-system]
 requires = ["uv_build>=0.13.5,<0.14.0"]
 build-backend = "uv_build"
+
+[tool.basedpyright]
+reportUnusedCallResult = false
+
+[tool.ruff]
+line-length = 100
