@@ -1,13 +1,14 @@
 """Session persistence module for Wordy transcription sessions.
 
-Manages loading and saving session state to a sidecar JSON file (<source>.wordy.json).
-Stores edits, speaker renames, and bubble state so that reopening a file reloads
-the saved state without re-transcription.
+Manages loading and saving session state using session_store.py for
+persistent storage in platform user_data_dir("Wordy")/sessions/.
+Stores edits, speaker renames, and bubble state so that reopening a
+file reloads the saved state without re-transcription.
 """
 
-import json
 import os
-from typing import Optional
+
+from wordy.session_store import SessionStore
 
 
 class SessionManager:
@@ -23,102 +24,50 @@ class SessionManager:
         """
         self.source_path = source_path
         self.audio_info = audio_info
-        self.sidecar_path = self._get_sidecar_path()
+        self._store = SessionStore(source_path)
         self.speakers: dict[str, str] = {}  # PyAnnote ID → display name
         self.bubbles: list[dict] = []
-        self._is_dirty = False  # Track if session has unsaved changes
+        self._is_dirty = False
         self.sample_rate = audio_info.get("sample_rate", 16000)
         self.duration = audio_info.get("duration", 0.0)
 
-    def _get_sidecar_path(self) -> str:
-        """Return path to sidecar JSON file next to source."""
-        parent = os.path.dirname(self.source_path)
-        name = os.path.basename(self.source_path)
-        name_without_ext, ext = os.path.splitext(name)
-        return os.path.join(parent, f"{name_without_ext}.wordy.json")
+    @property
+    def session_path(self) -> str:
+        """Return the session file path."""
+        return str(self._store.session_path)
 
     def load(self) -> bool:
         """
-        Load session from sidecar JSON file.
+        Load session from store.
 
         Returns:
-            True if loaded successfully, False if no sidecar exists
+            True if loaded successfully, False if no session exists
         """
-        if not os.path.exists(self.sidecar_path):
+        if not self._store.load():
             return False
 
-        try:
-            with open(self.sidecar_path, "r") as f:
-                data = json.load(f)
-
-            self._validate_and_convert(data)
-            self.speakers = data.get("speakers", {})
-            self.bubbles = data.get("bubbles", [])
-            self._is_dirty = False
-            return True
-
-        except json.JSONDecodeError:
-            print(f"Error: Corrupted session file at {self.sidecar_path}")
-            return False
-        except Exception as e:
-            print(f"Error loading session: {e}")
-            return False
-
-    def _validate_and_convert(self, data: dict) -> None:
-        """Validate JSON data and convert to internal representation."""
-        # Extract basic audio info
-        self.sample_rate = data.get("sample_rate", 16000)
-        self.duration = data.get("duration", 0.0)
-
-        # Validate speakers dict (PyAnnote ID → display name)
-        speakers = data.get("speakers", {})
-        if not isinstance(speakers, dict):
-            raise ValueError("Invalid speakers format")
-
-        # Validate bubbles list
-        bubbles = data.get("bubbles", [])
-        if not isinstance(bubbles, list):
-            raise ValueError("Invalid bubbles format")
-
-        # Convert bubbles to internal representation
-        self.bubbles = []
-        for bubble in bubbles:
-            converted = {
-                "speaker": bubble.get("speaker", ""),
-                "start": bubble.get("start", 0.0),
-                "end": bubble.get("end", 0.0),
-                "words": bubble.get("words", []),
-                "text": bubble.get("text", ""),
-                "edited": bubble.get("edited", False),
-            }
-            self.bubbles.append(converted)
+        self.speakers = self._store.speakers
+        self.bubbles = self._store.bubbles
+        self._is_dirty = False
+        self.sample_rate = self._store.sample_rate
+        self.duration = self._store.duration
+        return True
 
     def save(self) -> bool:
         """
-        Save session to sidecar JSON file.
+        Save session to store.
 
         Returns:
             True if saved successfully, False on error
         """
-        try:
-            data = {
-                "source": os.path.basename(self.source_path),
-                "sample_rate": self.sample_rate,
-                "duration": self.duration,
-                "speakers": self.speakers,
-                "bubbles": self.bubbles,
-            }
-
-            # Write with pretty formatting
-            with open(self.sidecar_path, "w") as f:
-                json.dump(data, f, indent=2)
-
-            self._is_dirty = False
-            return True
-
-        except Exception as e:
-            print(f"Error saving session: {e}")
-            return False
+        self._store.data = {
+            "source": os.path.basename(self.source_path),
+            "sample_rate": self.sample_rate,
+            "duration": self.duration,
+            "speakers": self.speakers,
+            "bubbles": self.bubbles,
+        }
+        return self._store.save()
 
     def mark_dirty(self) -> None:
         """Mark session as having unsaved changes."""
@@ -157,13 +106,13 @@ class SessionManager:
         self.speakers[pyannote_id] = display_name
         self.mark_dirty()
 
-    def get_bubble(self, index: int) -> Optional[dict]:
+    def get_bubble(self, index: int) -> dict | None:
         """Get bubble by index."""
         if 0 <= index < len(self.bubbles):
             return self.bubbles[index]
         return None
 
-    def get_bubble_by_time(self, time: float) -> Optional[dict]:
+    def get_bubble_by_time(self, time: float) -> dict | None:
         """Get bubble containing the given time."""
         for bubble in self.bubbles:
             if bubble["start"] <= time <= bubble["end"]:
@@ -173,6 +122,10 @@ class SessionManager:
     def get_speaker_display_name(self, pyannote_id: str) -> str:
         """Get display name for a PyAnnote speaker ID."""
         return self.speakers.get(pyannote_id, pyannote_id)
+
+    def flush(self) -> bool:
+        """Force save immediately (used on quit)."""
+        return self._store.flush()
 
     def to_dict(self) -> dict:
         """Convert session to dictionary for serialization."""

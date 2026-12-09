@@ -9,6 +9,7 @@ Threading: decode + transcribe run in a worker thread. The worker never touches
 widgets or the session; it only puts messages on a queue that the UI thread polls.
 """
 
+import os
 import queue
 import sys
 import threading
@@ -44,6 +45,7 @@ class App(tk.Tk):
         self._text_widgets: list[tk.Text] = []  # index == bubble index
         self._dragging = False
         self._stage_status = {s: "queued" for s in STAGES}
+        self._last_export_dir = None  # For save dialog
 
         self._build_menu()
         self._build_ui()
@@ -74,13 +76,20 @@ class App(tk.Tk):
         self.stage_line = tk.Label(self, anchor="w")
         self.stage_line.pack(fill="x")
 
-        body = tk.Frame(self)
+        # Everything that's only useful once a file is open
+        self.content = tk.Frame(self)
+
+        # main Frame
+        body = tk.Frame(self.content)
         body.pack(fill="both", expand=True)
+
         self.canvas = tk.Canvas(body)
         scroll = tk.Scrollbar(body, orient="vertical", command=self.canvas.yview)
         self.canvas.configure(yscrollcommand=scroll.set)
         scroll.pack(side="right", fill="y")
         self.canvas.pack(side="left", fill="both", expand=True)
+
+        # chat Frame added to canvas
         self.chat = tk.Frame(self.canvas)
         window = self.canvas.create_window((0, 0), window=self.chat, anchor="nw")
         self.chat.bind(
@@ -90,7 +99,7 @@ class App(tk.Tk):
         for seq in ("<MouseWheel>", "<Button-4>", "<Button-5>"):
             self.bind_all(seq, self._on_wheel)
 
-        bar = tk.Frame(self)
+        bar = tk.Frame(self.content)
         bar.pack(fill="x")
         tk.Button(bar, text="Play", command=self.on_play).pack(side="left")
         tk.Button(bar, text="Pause", command=self.on_pause).pack(side="left")
@@ -103,6 +112,32 @@ class App(tk.Tk):
         self.scrubber.bind("<ButtonRelease-1>", self._on_scrub_release)
         self.time_label = tk.Label(bar, text="00:00 / 00:00")
         self.time_label.pack(side="left")
+
+        # Landing page button (visible when no file is open)
+        self._build_landing_page()
+        self._update_landing_visibility()  # set the correct initial state
+
+    def _build_landing_page(self) -> None:
+        """Build centered landing page button for empty state."""
+        self.landing_frame = tk.Frame(self)
+        self.landing_button = tk.Button(
+            self.landing_frame,
+            text="Open File",
+            command=self.on_open,
+            font=("Arial", 16),
+            padx=40,
+            pady=20,
+        )
+        self.landing_button.pack(expand=True)  # no fill -> stays centered
+
+    def _update_landing_visibility(self) -> None:
+        """Show the landing page when no file is open, otherwise the editor."""
+        if self.session is None:
+            self.content.pack_forget()
+            self.landing_frame.pack(expand=True, fill="both")
+        else:
+            self.landing_frame.pack_forget()
+            self.content.pack(expand=True, fill="both")
 
     def _on_wheel(self, event) -> None:
         if event.num == 4:
@@ -137,6 +172,7 @@ class App(tk.Tk):
         self.busy = True
         self.status.configure(text=f"Working on {path} ...")
         self._start_worker(path, need_transcribe=not has_saved_session)
+        self._update_landing_visibility()
         self.after(100, self._poll)
 
     def _start_worker(self, path: str, need_transcribe: bool) -> None:
@@ -174,6 +210,8 @@ class App(tk.Tk):
                     return
                 elif msg[0] == "error":
                     self.busy = False
+                    self.session = None  # no usable file loaded
+                    self._update_landing_visibility()
                     self.status.configure(text="Failed")
                     messagebox.showerror("Failed", msg[1])
                     return
@@ -233,7 +271,7 @@ class App(tk.Tk):
         new = self._text_widgets[i].get("1.0", "end-1c")
         if new != self.session.bubbles[i]["text"]:
             self.session.update_bubble(i, text=new, edited=True)
-            self.session.save()  # autosave
+            self.session.mark_dirty()
 
     def _commit_all_edits(self) -> None:
         for i in range(len(self._text_widgets)):
@@ -297,9 +335,33 @@ class App(tk.Tk):
             messagebox.showerror("Export failed", "Nothing to export yet.")
             return
         self._commit_all_edits()
-        exporter = ExportManager(self.session)
+
+        # Generate default filename from audio stem
+        audio_stem = self.session.source_path.rsplit("/", 1)[-1]
+        name_without_ext, _ = audio_stem.rsplit(".", 1)
+        default_name = f"{name_without_ext}.txt"
+
+        # Use last_export_dir or default to current directory
+        initial_dir = self._last_export_dir or "."
+
+        # Show save dialog
+        export_path = filedialog.asksaveasfilename(
+            title="Export to .txt",
+            initialdir=initial_dir,
+            initialfile=default_name,
+            filetypes=[("Text files", "*.txt"), ("All files", "*.*")],
+        )
+
+        # If user canceled, silently do nothing
+        if not export_path:
+            return
+
+        # Export to the chosen path
+        exporter = ExportManager(self.session, export_path)
         if exporter.export_to_text():
-            messagebox.showinfo("Exported", f"Wrote {exporter.get_export_path()}")
+            # Update last_export_dir for next time
+            self._last_export_dir = os.path.dirname(export_path)
+            messagebox.showinfo("Exported", f"Wrote {export_path}")
         else:
             messagebox.showerror("Export failed", "Could not write the .txt file.")
 
@@ -308,5 +370,5 @@ class App(tk.Tk):
         if self.playback:
             self.playback.stop()
         if self.session and self.session.is_dirty():
-            self.session.save()
+            self.session.flush()
         self.destroy()

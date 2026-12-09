@@ -10,14 +10,16 @@ import os
 class ExportManager:
     """Manages export functionality for Wordy transcription sessions."""
 
-    def __init__(self, session_manager) -> None:
+    def __init__(self, session_manager, export_path: str | None = None) -> None:
         """
         Initialize export manager with session manager.
 
         Args:
             session_manager: SessionManager instance containing bubbles and speakers
+            export_path: Optional custom export path. If None, uses default location.
         """
         self.session_manager = session_manager
+        self._custom_export_path = export_path
 
     def generate_export_path(self, source_path: str) -> str:
         """
@@ -74,8 +76,11 @@ class ExportManager:
         if not self._validate_session():
             return False
 
-        source_path = self.session_manager.source_path
-        output_path = self.generate_export_path(source_path)
+        if self._custom_export_path:
+            output_path = self._custom_export_path
+        else:
+            source_path = self.session_manager.source_path
+            output_path = self.generate_export_path(source_path)
 
         try:
             with open(output_path, "w", encoding="utf-8") as f:
@@ -110,4 +115,6 @@ class ExportManager:
         if not self._validate_session():
             return None
 
+        if self._custom_export_path:
+            return self._custom_export_path
         return self.generate_export_path(self.session_manager.source_path)
