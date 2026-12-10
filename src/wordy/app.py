@@ -1,12 +1,8 @@
-"""Wordy wireframe: plain tkinter, no styling.
+"""Wordy: transcript editor and audio playback UI.
 
-Layout (top to bottom):
-    status line / stage line
-    scrollable transcript: one row per bubble  [Speaker X] [mm:ss - mm:ss] [Play]  + editable text
-    controls: [Play] [Pause] [Stop]  scrubber  time
-
-Threading: decode + transcribe run in a worker thread. The worker never touches
-widgets or the session; it only puts messages on a queue that the UI thread polls.
+The Tk main thread owns widgets and session state. Audio decoding and transcription run
+in a worker thread and communicate with the UI through a queue. Playback position is
+read from PlaybackManager and mirrored into the Scrubber.
 """
 
 import os
@@ -18,7 +14,6 @@ import time
 import tkinter as tk
 import tkinter.font as tkfont
 import traceback
-import warnings
 from tkinter import filedialog, messagebox, simpledialog
 
 import customtkinter as ctk
@@ -50,241 +45,410 @@ def fmt(seconds: float) -> str:
 
 
 class App(tk.Tk):
+    """Application coordinator.
+
+    App owns the session and the real PlaybackManager. UI components receive callbacks
+    rather than reaching into App or constructing their own playback objects.
+    """
+
     def __init__(self, force_cpu: bool = False) -> None:
         super().__init__()
         self.title("Wordy")
         self.geometry("800x600")
+        self.minsize(640, 420)
 
         self.force_cpu = force_cpu
         self.session: SessionManager | None = None
         self.playback: PlaybackManager | None = None
         self.busy = False
-        self._q: queue.Queue = queue.Queue()
-        self._text_widgets: list[tk.Text] = []  # index == bubble index
-        self._dragging = False
-        self._stage_status = {s: "queued" for s in STAGES}
-        self._last_export_dir = None  # For save dialog
+        self._closing = False
+        self._q = queue.Queue()
+        self._poll_job: str | None = None
+        self._tick_job: str | None = None
+        self._stage_status = {stage: "queued" for stage in STAGES}
+        self._last_export_dir: str | None = None
+        self._time_start: float | None = None
 
-        # add both screens, then hide main screen for later
-        self.no_file_screen = NoFileScreen(self)
+        self._build_menu()
+
+        self.no_file_screen = NoFileScreen(self, self.on_open)
+        self.main_screen = MainScreen(self, self)
+
+        self.columnconfigure(0, weight=1)
+        self.rowconfigure(0, weight=1)
         self.no_file_screen.grid(row=0, column=0, sticky="nsew")
-        self.main_screen = MainScreen(self)
         self.main_screen.grid(row=0, column=0, sticky="nsew")
-        self.main_screen.grid_forget()
+        self.main_screen.grid_remove()
         self.current = "nofile"
 
-        # Queue processing for worker thread events
-        # Worker thread puts events on self._q
-        # UI thread polls queue via self._process_queue()
-        self._time_start = None  # When pipeline started (for ETA)
-        self._last_check = None  # Last queue check time
+        self._render_stages()
+        self.protocol("WM_DELETE_WINDOW", self.on_quit)
+        self._tick_job = self.after(100, self._tick)
 
-    # FIX: this should probably be tied to an event of loading or unloading a file
+    # ---------- screen management ----------
+
+    def _show_main_screen(self) -> None:
+        self.no_file_screen.grid_remove()
+        self.main_screen.grid()
+        self.current = "main"
+
+    def _show_no_file_screen(self) -> None:
+        self.main_screen.grid_remove()
+        self.no_file_screen.grid()
+        self.current = "nofile"
+
     def toggle_screen(self) -> None:
-        if self.current == "nofile":
-            self.main_screen.grid()
-            self.no_file_screen.grid_forget()
+        """Compatibility helper: show the screen appropriate to the current session."""
+        if self.session is None:
+            self._show_no_file_screen()
         else:
-            self.no_file_screen.grid()
-            self.main_screen.grid_forget()
+            self._show_main_screen()
 
-    # ---------- queue processing ----------
-    # Worker thread puts events on self._q
-    # UI thread polls queue via self._process_queue()
-    #
-    # Queue message format:
-    #   Progress: (QUEUE_PROGRESS, {"percent": 34, "eta": 120, "step": "transcribing"})
-    #   Error:    (QUEUE_ERROR, {"message": "Exception message"})
-    #   Complete: (QUEUE_COMPLETE, {"step": "ready"})
+    # ---------- menu ----------
 
-    def _start_pipeline(self):
-        """Start pipeline and initialize timing for ETA.
+    def _build_menu(self) -> None:
+        mod = "Command" if sys.platform == "darwin" else "Control"
+        accel = "Cmd" if sys.platform == "darwin" else "Ctrl"
+        menubar = tk.Menu(self)
+        file_menu = tk.Menu(menubar, tearoff=0)
+        file_menu.add_command(label="Open File", accelerator=f"{accel}+O", command=self.on_open)
+        file_menu.add_command(label="Export .txt", accelerator=f"{accel}+E", command=self.on_export)
+        file_menu.add_separator()
+        file_menu.add_command(label="Quit", accelerator=f"{accel}+Q", command=self.on_quit)
+        menubar.add_cascade(label="File", menu=file_menu)
+        self.config(menu=menubar)
+        self.bind(f"<{mod}-o>", lambda _event: self.on_open())
+        self.bind(f"<{mod}-e>", lambda _event: self.on_export())
+        self.bind(f"<{mod}-q>", lambda _event: self.on_quit())
 
-        Called when user opens file. Starts worker thread.
+    # ---------- opening and processing audio ----------
 
-        Logic:
-            - Set _time_start to current time
-            - Set _last_check to current time
-            - Start worker thread
-            - Call status.update() to show initial state
+    def on_open(self) -> None:
+        if self.busy:
+            return
+
+        path = filedialog.askopenfilename(
+            title="Open Audio File",
+            filetypes=[("Audio files", "*.wav *.mp3 *.ogg *.flac")],
+        )
+        if not path:
+            return
+
+        self._commit_all_edits()
+        # Switching files must not discard edits from the previously loaded session.
+        if self.session is not None and self.session.is_dirty():
+            self.session.flush()
+        if self.playback is not None:
+            self.playback.stop()
+        self.playback = None
+
+        self.main_screen.chat.attach_empty()
+        self.main_screen.scrubber.reset()
+
+        try:
+            self.session = SessionManager(path, {"sample_rate": SAMPLE_RATE, "duration": 0.0})
+            has_saved_session = self.session.load()
+        except Exception as exc:
+            self.session = None
+            self._show_no_file_screen()
+            messagebox.showerror("Could not open file", str(exc))
+            return
+
+        self._stage_status = {stage: "queued" for stage in STAGES}
+        if has_saved_session:
+            self._stage_status.update(transcribe="done", diarize="done")
+
+        self.busy = True
+        self._time_start = time.monotonic()
+        self.main_screen.status.reset()
+        self.main_screen.status.update_status(
+            file=path,
+            progress=self._stage_progress(),
+            step="decode",
+        )
+        self._render_stages()
+        self._show_main_screen()
+
+        self._start_worker(path, need_transcribe=not has_saved_session)
+        self._schedule_poll()
+
+    def _start_worker(self, path: str, need_transcribe: bool) -> None:
+        """Decode and optionally transcribe off the UI thread.
+
+        The worker only puts messages on the queue. All session and widget changes
+        happen later on the Tk main thread.
         """
-        # TODO: Initialize timing variables
-        # TODO: Start worker thread
-        # TODO: Update status bar to show initial state
-        pass
+        event_queue = self._q
+        force_cpu = self.force_cpu
 
-    def _process_queue(self):
-        """Poll worker queue for status events.
+        def work() -> None:
+            try:
+                event_queue.put(("stage", "decode", "active"))
+                audio = load_audio(path)
+                event_queue.put(("stage", "decode", "done"))
 
-        Called periodically from mainloop via after().
+                result = None
+                if need_transcribe:
+                    # Heavy imports are delayed until a transcription is actually needed.
+                    from wordy.transcribe import transcribe
 
-        Logic:
-            - Check queue for non-empty
-            - Pop all available events
-            - Dispatch to _handle_queue_event()
-            - Schedule next check if events pending
+                    device = pick_device(force_cpu)
+                    result = transcribe(
+                        audio,
+                        device,
+                        on_stage_status=lambda stage, status: event_queue.put(
+                            ("stage", stage, status)
+                        ),
+                    )
+
+                event_queue.put(("done", audio, result))
+            except Exception:
+                event_queue.put(("error", traceback.format_exc()))
+
+        threading.Thread(target=work, daemon=True, name="wordy-audio-worker").start()
+
+    def _schedule_poll(self) -> None:
+        if self._poll_job is None and not self._closing:
+            self._poll_job = self.after(100, self._poll)
+
+    def _poll(self) -> None:
+        """Consume worker messages on the Tk thread."""
+        self._poll_job = None
+        while True:
+            try:
+                message = self._q.get_nowait()
+            except queue.Empty:
+                break
+
+            kind = message[0]
+            if kind == "stage":
+                stage, status = message[1], message[2]
+                if stage in self._stage_status:
+                    self._stage_status[stage] = status
+                self._render_stages()
+                self.main_screen.status.update_status(
+                    progress=self._stage_progress(),
+                    step=stage,
+                )
+            elif kind == "done":
+                self._finish(message[1], message[2])
+                return
+            elif kind == "error":
+                self._handle_worker_error(message[1])
+                return
+
+        if self.busy:
+            self._schedule_poll()
+
+    def _stage_progress(self) -> int:
+        """Return a coarse progress estimate from the decode/transcribe/diarize stages."""
+        stages = ("decode", "transcribe", "diarize")
+        completed = sum(self._stage_status.get(stage) == "done" for stage in stages)
+        active = any(self._stage_status.get(stage) == "active" for stage in stages)
+        fraction = completed + (0.35 if active else 0.0)
+        return max(0, min(100, round(100 * fraction / len(stages))))
+
+    def _finish(self, audio, result) -> None:
+        """Create the audio player and bind the completed session to the UI."""
+        if self.session is None:
+            return
+
+        session = self.session
+        try:
+            self.playback = PlaybackManager(audio, SAMPLE_RATE)
+            if result is not None:
+                session.bubbles = result["bubbles"]
+                session.speakers = result["speakers"]
+
+            session.duration = self.playback.duration
+            session.save()
+
+            self.main_screen.chat.attach(session, self.playback)
+            self.main_screen.scrubber.set_total_duration(self.playback.duration)
+            self.main_screen.scrubber.update_position(0.0)
+            self.main_screen.scrubber.set_playing(False)
+
+            self._stage_status["ready"] = "done"
+            self._render_stages()
+            self.main_screen.status.set_complete()
+            self.main_screen.status.update_status(file=session.source_path)
+            self.busy = False
+        except Exception:
+            self._handle_worker_error(traceback.format_exc())
+
+    def _handle_worker_error(self, error_text: str) -> None:
+        self.busy = False
+        if self.playback is not None:
+            try:
+                self.playback.stop()
+            except Exception:
+                pass
+        self.main_screen.chat._commit_active()
+        self.main_screen.chat.attach_empty()
+        self.playback = None
+        self.session = None
+        self.main_screen.scrubber.reset()
+        self.main_screen.status.set_error(error_text)
+        self._show_no_file_screen()
+        messagebox.showerror("Processing failed", error_text)
+
+    def _render_stages(self) -> None:
+        stage_text = "   ".join(f"{stage}: {self._stage_status[stage]}" for stage in STAGES)
+        self.main_screen.status.update_status(step=stage_text)
+
+    # ---------- playback coordination ----------
+
+    def on_play(self) -> None:
+        """Start or resume playback from the scrubber's selected position."""
+        if self.playback is None:
+            return
+
+        start = self.main_screen.scrubber.get_position()
+        duration = float(self.playback.duration)
+        if start >= duration - 0.05:
+            start = 0.0
+
+        self.playback.play(start)
+        self.main_screen.scrubber.set_playing(True)
+
+    def on_pause(self) -> None:
+        """Pause audio; PlaybackManager.stop() retains its current position."""
+        if self.playback is None:
+            return
+
+        self.playback.stop()
+        position = self.playback.position()
+        self.main_screen.scrubber.set_playing(False)
+        self.main_screen.scrubber.update_position(position)
+
+    def on_stop(self) -> None:
+        """Stop audio and reset the selected position to the beginning."""
+        if self.playback is not None:
+            self.playback.stop()
+        self.main_screen.scrubber.set_playing(False)
+        self.main_screen.scrubber.update_position(0.0)
+
+    def on_scrubber_seek(self, seconds: float) -> None:
+        """Commit a scrubber seek only when audio was already playing.
+
+        The Scrubber calls this once on mouse release, not on every drag motion.
+        When paused, it merely remembers the selected position; Play uses that position.
         """
-        # TODO: Implement queue polling
-        # TODO: Check queue non-empty
-        # TODO: Process all events
-        # TODO: Schedule next check
-        pass
+        if self.playback is not None and self.playback.is_playing:
+            self.playback.play(seconds)
 
-    def _handle_queue_event(self, event: tuple):
-        """Dispatch queue event to appropriate handler.
+    def on_chat_playback(self, start: float) -> None:
+        """Synchronize the scrubber immediately when a transcript segment is played."""
+        self.main_screen.scrubber.update_position(start)
+        self.main_screen.scrubber.set_playing(True)
 
-        Args:
-            event: Queue event tuple ("type", payload)
+    def _tick(self) -> None:
+        """Mirror PlaybackManager's real position into the scrubber display."""
+        self._tick_job = None
+        if self._closing:
+            return
 
-        Logic:
-            - Check event type
-            - Dispatch to _handle_progress_event(), _handle_error_event(), or _handle_complete_event()
-        """
-        # TODO: Implement event dispatch
-        # TODO: Check event type
-        # TODO: Call appropriate handler
-        pass
+        if self.playback is not None:
+            try:
+                position = self.playback.position()
+                is_playing = bool(self.playback.is_playing)
+                self.main_screen.scrubber.update_position(position)
+                self.main_screen.scrubber.set_playing(is_playing)
+            except Exception:
+                # Do not let a transient player error kill the Tk refresh loop.
+                traceback.print_exc()
 
-    def _handle_progress_event(self, payload: dict):
-        """Handle progress event from worker.
+        self._tick_job = self.after(100, self._tick)
 
-        Args:
-            payload: Event payload {"percent": 34, "eta": 120, "step": "transcribing"}
+    # ---------- editing, export, and shutdown ----------
 
-        Logic:
-            - Extract percent, eta, step from payload
-            - Calculate elapsed time since _time_start
-            - Update status bar via status.update()
-            - Handle ETA calculation if needed
-        """
-        # TODO: Implement progress event handler
-        # TODO: Extract payload fields
-        # TODO: Calculate elapsed time
-        # TODO: Call status.update()
-        pass
+    def _commit_all_edits(self) -> None:
+        if hasattr(self, "main_screen") and self.main_screen.chat is not None:
+            self.main_screen.chat._commit_active()
 
-    def _handle_error_event(self, payload: dict):
-        """Handle error event from worker.
+    def on_export(self) -> None:
+        if not self.session or not self.session.bubbles:
+            messagebox.showerror("Export failed", "Nothing to export yet.")
+            return
 
-        Args:
-            payload: Event payload {"message": "Exception message"}
+        self._commit_all_edits()
+        stem = os.path.splitext(os.path.basename(self.session.source_path))[0]
+        default_name = f"{stem}.txt"
+        export_path = filedialog.asksaveasfilename(
+            title="Export to .txt",
+            initialdir=self._last_export_dir or ".",
+            initialfile=default_name,
+            filetypes=[("Text files", "*.txt"), ("All files", "*.*")],
+        )
+        if not export_path:
+            return
 
-        Logic:
-            - Extract message from payload
-            - Call status.set_error(message)
-            - Update UI to show error state
-        """
-        # TODO: Implement error event handler
-        # TODO: Extract message from payload
-        # TODO: Call status.set_error()
-        pass
+        exporter = ExportManager(self.session, export_path)
+        if exporter.export_to_text():
+            self._last_export_dir = os.path.dirname(export_path) or "."
+            messagebox.showinfo("Exported", f"Wrote {export_path}")
+        else:
+            messagebox.showerror("Export failed", "Could not write the .txt file.")
 
-    def _handle_complete_event(self, payload: dict):
-        """Handle complete event from worker.
+    def on_quit(self) -> None:
+        if self._closing:
+            return
+        self._closing = True
+        self._commit_all_edits()
 
-        Args:
-            payload: Event payload {"step": "ready"}
+        for job in (self._poll_job, self._tick_job):
+            if job is not None:
+                try:
+                    self.after_cancel(job)
+                except tk.TclError:
+                    pass
 
-        Logic:
-            - Call status.set_complete()
-            - Update UI to show completion state
-        """
-        # TODO: Implement complete event handler
-        # TODO: Call status.set_complete()
-        pass
-
-    def _set_time_start(self):
-        """Set pipeline start time for ETA calculation.
-
-        Logic:
-            - Set _time_start to current time (time.time())
-            - Reset _last_check to current time
-        """
-        # TODO: Set _time_start = time.time()
-        # TODO: Set _last_check = time.time()
-        pass
-
-    def _get_elapsed_time(self) -> float:
-        """Get elapsed time since pipeline started.
-
-        Returns:
-            Elapsed time in seconds
-
-        Logic:
-            - Return current_time - _time_start
-            - If _time_start is None, return 0
-        """
-        # TODO: Implement elapsed time calculation
-        # TODO: Return time.time() - _time_start
-        pass
-
-    # ---------- layout ----------
-
-    # def _build_menu(self) -> None:
-    #     mod = "Command" if sys.platform == "darwin" else "Control"
-    #     accel = "Cmd" if sys.platform == "darwin" else "Ctrl"
-    #     menubar = tk.Menu(self)
-    #     file_menu = tk.Menu(menubar, tearoff=0)
-    #     file_menu.add_command(label="Open File", accelerator=f"{accel}+O", command=self.on_open)
-    #     file_menu.add_command(label="Export .txt", accelerator=f"{accel}+E", command=self.on_export)
-    #     file_menu.add_separator()
-    #     file_menu.add_command(label="Quit", accelerator=f"{accel}+Q", command=self.on_quit)
-    #     menubar.add_cascade(label="File", menu=file_menu)
-    #     self.config(menu=menubar)
-    #     self.bind(f"<{mod}-o>", lambda e: self.on_open())
-    #     self.bind(f"<{mod}-e>", lambda e: self.on_export())
-    #     self.bind(f"<{mod}-q>", lambda e: self.on_quit())
+        if self.playback is not None:
+            try:
+                self.playback.stop()
+            except Exception:
+                pass
+        if self.session is not None and self.session.is_dirty():
+            self.session.flush()
+        self.destroy()
 
 
 class NoFileScreen(tk.Frame):
-    """Initial UI when no file is loaded."""
+    """Landing screen displayed before an audio file is selected."""
 
-    def __init__(self, parent):
+    def __init__(self, parent, open_callback) -> None:
         super().__init__(parent)
-        _ = tk.Button(
+        self.landing_button = tk.Button(
             self,
             text="Open File",
-            command=on_open,
+            command=open_callback,
             font=("Arial", 16),
             padx=40,
             pady=20,
         )
+        self.landing_button.pack(expand=True)
 
 
 class MainScreen(tk.Frame):
-    """Main UI with status, transcription, and playback scrubber.
+    """Main application screen: status, transcript, and playback controls."""
 
-    Layout:
-        Row 0: StatusBar (status bar)
-        Row 1: ChatView (transcription bubbles)
-        Row 2: Scrubber (playback controls)
-
-    Status bar integration:
-        - self.status = StatusBar(self)
-        - Status bar hidden when NoFileScreen shown (via toggle_screen())
-        - Status bar visible when MainScreen shown
-
-    Queue integration:
-        - App polls self._q via _process_queue()
-        - Worker thread puts events on self._q
-        - Events dispatched to status bar via status.update()
-    """
-
-    def __init__(self, parent):
+    def __init__(self, parent, app: App) -> None:
         super().__init__(parent)
         self.status = StatusBar(self)
-        self.chat = ChatView(self)
-        self.scrubber = Scrubber(self, on_seek=self._on_seek)
+        self.chat = ChatView(self, on_playback_started=app.on_chat_playback)
+        self.scrubber = Scrubber(
+            self,
+            on_seek=app.on_scrubber_seek,
+            on_play=app.on_play,
+            on_pause=app.on_pause,
+            on_stop=app.on_stop,
+        )
 
         self.columnconfigure(0, weight=1)
         self.rowconfigure(1, weight=1)
         self.status.grid(row=0, column=0, sticky="ew")
         self.chat.grid(row=1, column=0, sticky="nsew")
         self.scrubber.grid(row=2, column=0, sticky="ew")
-
-        # TODO: Configure status bar visibility with parent App
-        # TODO: Ensure status bar hides when NoFileScreen shown
-        # TODO: Ensure status bar shows when MainScreen shown
 
 
 class StatusBar(ctk.CTkFrame):
@@ -347,7 +511,6 @@ class StatusBar(ctk.CTkFrame):
         super().__init__(parent, corner_radius=0)
         self._font = ctk.CTkFont(size=13)  # also used to measure text for truncation
         self._reset_state()
-        self._configure_grid()
         self._create_widgets()
         self._refresh()
 
@@ -361,7 +524,6 @@ class StatusBar(ctk.CTkFrame):
         self._error_message = None
         self._started_at = None
 
-    def _configure_grid(self) -> None:
         self.columnconfigure(0, weight=0)
         self.columnconfigure(1, weight=1)
         self.columnconfigure(2, weight=0)
@@ -611,9 +773,7 @@ class Bubble(ctk.CTkFrame):
     BODY_FG = ("gray10", "gray90")  # (light mode, dark mode)
     BODY_BG = ("white", "gray20")
 
-    def __init__(
-        self, parent, chat: "ChatView", indices: list[int], speaker_name: str, accent: str
-    ):
+    def __init__(self, parent, chat: ChatView, indices: list[int], speaker_name: str, accent: str):
         super().__init__(parent, corner_radius=10, fg_color=self.BODY_BG)
         self.chat = chat
         self.indices = list(indices)
@@ -884,12 +1044,14 @@ class ChatView(tk.Frame):
         parent,
         session_manager: SessionManager | None = None,
         playback_manager: PlaybackManager | None = None,
+        on_playback_started=None,
     ):
         """Create the scrollable view. With a session, render it straight away; otherwise the
         view stays empty until attach() is called (MainScreen builds it before a file is open)."""
         super().__init__(parent)
         self.session = session_manager
         self.playback = playback_manager
+        self._on_playback_started = on_playback_started
         self._speakers: dict[str, str] = {}
         self._bubble_data: list[dict] = []
         self._bubbles: list[Bubble] = []  # Bubble widgets, top to bottom
@@ -941,6 +1103,12 @@ class ChatView(tk.Frame):
         self.session = session_manager
         self.playback = playback_manager
         self.render_bubbles(self.session.bubbles, self.session.speakers)
+
+    def attach_empty(self) -> None:
+        """Clear the current transcript before detaching its session and player."""
+        self.clear_bubbles()
+        self.session = None
+        self.playback = None
 
     def render_bubbles(self, bubbles: list[dict], speakers: dict[str, str]) -> None:
         """Render bubbles grouped by speaker name.
@@ -1019,8 +1187,11 @@ class ChatView(tk.Frame):
             self._rename_speakers(ids, new.strip())
 
     def _rename_speakers(self, ids: list[str], new_name: str) -> None:
+        if self.session is None:
+            return
         for pid in ids:
             self.session.update_speaker_name(pid, new_name)
+        self.session.save()
         self.render_bubbles(self.session.bubbles, self.session.speakers)
 
     # ---------- data access ----------
@@ -1037,7 +1208,10 @@ class ChatView(tk.Frame):
 
     def _play(self, start: float, end: float) -> None:
         if self.playback is not None:
-            self.playback.play(max(0.0, start), end)
+            actual_start = max(0.0, start)
+            self.playback.play(actual_start, end)
+            if self._on_playback_started is not None:
+                self._on_playback_started(actual_start)
 
     def on_bubble_play(self, index: int, padding: float = 0.0) -> None:
         """Play one transcript bubble, optionally with `padding` seconds either side."""
@@ -1199,155 +1373,95 @@ class ChatView(tk.Frame):
 
 
 class Scrubber(tk.Frame):
-    """Scrubber component for audio playback controls.
+    """Playback controls whose position is driven by PlaybackManager.
 
-    Layout (left to right, within 30px total height):
-        - Play/Pause button (tkinter PhotoImage from SVG, 24x24px, white, centered vertically)
-        - White progress bar (3px height, 4px rounded corners) with a red playhead line
-        - Time label "MM:SS/MM:SS" (right-aligned)
-
-    Color scheme:
-        - White: #FFFFFF (bar fill, icon)
-        - Red: #e5484d (playhead line, matches StatusBar ERROR_COLOR)
-        - Black: #000000 (time text)
-
-    Interactions:
-        - Play/Pause: Click toggles between play and pause
-        - Seek: Click anywhere on bar jumps to position; drag for precision
-        - Callback: on_seek(seconds: float) receives the playback position whenever the
-          scrubber changes it on the user's behalf: a click/drag on the bar, set_position(),
-          or play() starting from the current position. It is NOT called on every playback
-          tick, so a host that seeks audio from it won't re-seek 30 times a second.
-
-    Clock:
-        - While playing, the scrubber advances its own position from wall-clock time via
-          after(). A host that owns the real audio clock can correct drift by calling
-          update_position(seconds); that call never fires on_seek (no feedback loop).
-
-    Threading:
-        - All widget manipulation happens in main thread
-        - Playback position updates via after() callbacks
-        - on_seek callback called from main thread
+    User interaction updates the scrubber immediately. A seek callback is sent only
+    after a drag finishes and only if audio was playing when the drag began. When paused,
+    dragging simply chooses the next start position, matching the original working app.
     """
 
-    # Scrubber dimensions and styling constants
-    SCRUBBER_HEIGHT = 30  # Total height in pixels
-    BUTTON_WIDTH = 40  # Width for play/pause button area
-    BAR_HEIGHT = 3  # White progress bar height
-    BAR_CORNER_RADIUS = 4  # Rounded corners for progress bar
-    ICON_SIZE = 24  # Play/pause icon size (24x24px)
-    TIME_LABEL_WIDTH = 60  # Minimum width for time label area (grows if the text needs it)
-    SPACING = 10  # Spacing between elements
-    PLAYHEAD_WIDTH = 2
-    PLAYHEAD_HEIGHT = 12
-    TICK_MS = 33  # ~30 fps position updates while playing
+    SCRUBBER_HEIGHT = 36
+    BUTTON_WIDTH = 38
+    STOP_WIDTH = 34
+    TIME_LABEL_WIDTH = 96
+    SPACING = 8
 
-    # Color constants
     WHITE = "#FFFFFF"
     RED = "#e5484d"
     BLACK = "#000000"
 
-    # 24x24 material-style glyphs; {color} is filled in with WHITE
-    _PLAY_SVG = (
-        '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24">'
-        '<path fill="{color}" d="M8 5v14l11-7z"/></svg>'
-    )
-    _PAUSE_SVG = (
-        '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24">'
-        '<path fill="{color}" d="M6 19h4V5H6v14zm8-14v14h4V5h-4z"/></svg>'
-    )
-
-    def __init__(self, parent, on_seek):
-        """Initialize Scrubber component.
-
-        Args:
-            parent: Parent tk.Frame (MainScreen)
-            on_seek: Callable that receives seconds (float) when user seeks
-
-        Layout:
-            - Column 0: Play/Pause button (BUTTON_WIDTH)
-            - Column 1: Progress bar (remaining space, weight=1)
-            - Column 2: Time label (TIME_LABEL_WIDTH minimum, sticky=e)
-
-        Widget hierarchy:
-            - Scrubber frame (30px height, fill=ew)
-                - Play/Pause button (CTkButton, text="")
-                - Progress bar frame (transparent, contains CTkProgressBar + playhead)
-                - Time label (CTkLabel)
-        """
+    def __init__(
+        self,
+        parent,
+        on_seek,
+        *,
+        on_play=None,
+        on_pause=None,
+        on_stop=None,
+    ) -> None:
         super().__init__(parent, height=self.SCRUBBER_HEIGHT)
-        self.grid_propagate(False)  # hold the 30px height; width comes from the parent's grid
+        self.grid_propagate(False)
 
-        # Named _seek_callback (not _on_seek): _on_seek is the internal handler below.
         self._seek_callback = on_seek
+        self._play_callback = on_play
+        self._pause_callback = on_pause
+        self._stop_callback = on_stop
+
         self._is_playing = False
         self._dragging = False
-        self._total_duration: float | None = None  # Audio duration in seconds
-        self._current_position: float = 0.0  # Current playback position in seconds
-        self._last_tick = 0.0  # time.monotonic() of the last position advance
-        self._tick_job: str | None = None  # pending after() id
-        self._play_icon: tk.PhotoImage | None = None  # Play icon
-        self._pause_icon: tk.PhotoImage | None = None  # Pause icon
+        self._was_playing_before_drag = False
+        self._total_duration: float | None = None
+        self._current_position = 0.0
 
         self.columnconfigure(0, weight=0)
         self.columnconfigure(1, weight=1)
         self.columnconfigure(2, weight=0, minsize=self.TIME_LABEL_WIDTH)
-        self.rowconfigure(0, weight=1)  # lets children center vertically in the 30px
+        self.rowconfigure(0, weight=1)
 
-        self._create_play_pause_button()
+        self._create_controls()
         self._create_progress_bar()
         self._create_time_label()
         self._refresh()
 
     # ---------- construction ----------
 
-    def _create_play_pause_button(self) -> None:
-        """Create play/pause toggle button.
+    def _create_controls(self) -> None:
+        controls = ctk.CTkFrame(self, fg_color="transparent", corner_radius=0)
+        controls.grid(row=0, column=0, padx=(self.SPACING, self.SPACING), sticky="w")
 
-        - tkinter PhotoImage from SVG (24x24px, white)
-        - Centered vertically within 30px height
-        - Click toggles playback state
-        - Calls self.play() or self.pause() based on current state
-        """
-        self._play_icon = tk.PhotoImage(data=self._PLAY_SVG.format(color=self.WHITE))
-        self._pause_icon = tk.PhotoImage(data=self._PAUSE_SVG.format(color=self.WHITE))
         self._play_button = ctk.CTkButton(
-            self,
-            text="",
+            controls,
+            text="▶",
             width=self.BUTTON_WIDTH,
-            height=self.SCRUBBER_HEIGHT - 2,
+            height=self.SCRUBBER_HEIGHT - 4,
             command=self._on_play_pause_click,
         )
-        self._play_button.grid(row=0, column=0, padx=self.SPACING)
-        self._show_icon(self._play_icon)
+        self._play_button.pack(side="left")
+
+        self._stop_button = ctk.CTkButton(
+            controls,
+            text="■",
+            width=self.STOP_WIDTH,
+            height=self.SCRUBBER_HEIGHT - 4,
+            command=self.stop,
+        )
+        self._stop_button.pack(side="left", padx=(4, 0))
 
     def _create_progress_bar(self) -> None:
-        """Create white progress bar with rounded corners and a red playhead.
-
-        - 3px height white bar, 4px rounded corners
-        - Fills 0% to 100% based on current_position / total_duration
-        - Red playhead line marks the current position
-        - Click and drag to seek (bar, its container and the playhead all accept it, since
-          a 3px bar alone is a poor click target)
-
-        Layout:
-            - CTkFrame (transparent, weight=1)
-                - CTkProgressBar (height=3, corner_radius=4)
-                - CTkFrame playhead, place()d at relx=fraction
-        """
         self._bar_frame = ctk.CTkFrame(
-            self, fg_color="transparent", corner_radius=0, height=self.SCRUBBER_HEIGHT
+            self,
+            fg_color="transparent",
+            corner_radius=0,
+            height=self.SCRUBBER_HEIGHT,
         )
         self._bar_frame.grid(row=0, column=1, sticky="nsew", padx=(0, self.SPACING))
         self._bar_frame.columnconfigure(0, weight=1)
         self._bar_frame.rowconfigure(0, weight=1)
 
-        # CTkProgressBar rejects fg_color="transparent" (ValueError), so use the parent's
-        # own background color, which looks identical.
         self._bar = ctk.CTkProgressBar(
             self._bar_frame,
-            height=self.BAR_HEIGHT,
-            corner_radius=self.BAR_CORNER_RADIUS,
+            height=3,
+            corner_radius=4,
             border_width=0,
             fg_color=self.cget("bg"),
             progress_color=self.WHITE,
@@ -1355,12 +1469,11 @@ class Scrubber(tk.Frame):
         self._bar.set(0)
         self._bar.grid(row=0, column=0, sticky="ew")
 
-        # Created after the bar so it stacks on top of it.
         self._playhead = ctk.CTkFrame(
             self._bar_frame,
-            width=self.PLAYHEAD_WIDTH,
-            height=self.PLAYHEAD_HEIGHT,
-            corner_radius=self.PLAYHEAD_WIDTH // 2,
+            width=2,
+            height=12,
+            corner_radius=1,
             fg_color=self.RED,
         )
         self._playhead.place(relx=0.0, rely=0.5, anchor="center")
@@ -1371,223 +1484,115 @@ class Scrubber(tk.Frame):
             widget.bind("<ButtonRelease-1>", self._on_mouse_up, add="+")
 
     def _create_time_label(self) -> None:
-        """Create time label showing current/total duration.
-
-        Format: "MM:SS/MM:SS" (e.g., "00:12/01:23")
-        - Right-aligned (column 2 has a TIME_LABEL_WIDTH minimum and grows with the text)
-        - Black text for contrast
-        - Updates on seek and during playback
-        """
-        self._time_label = ctk.CTkLabel(self, text="", text_color=self.BLACK, anchor="e")
+        self._time_label = ctk.CTkLabel(
+            self,
+            text="00:00 / 00:00",
+            text_color=self.BLACK,
+            anchor="e",
+        )
         self._time_label.grid(row=0, column=2, sticky="e", padx=(0, self.SPACING))
 
-    def _show_icon(self, icon: tk.PhotoImage) -> None:
-        """Put an icon on the button."""
-        self._play_button.configure(image=icon)
-
-    # ---------- mouse interaction ----------
+    # ---------- user interaction ----------
 
     def _position_from_event(self, event) -> float | None:
-        """Map a mouse event to seconds along the bar, or None if there's nothing to seek.
-
-        Uses root coordinates so it works whichever widget got the event, and keeps
-        working while the pointer is dragged past either end of the bar (clamped).
-        """
         width = self._bar.winfo_width()
         if not self._total_duration or width <= 1:
             return None
         fraction = (event.x_root - self._bar.winfo_rootx()) / width
-        return max(0.0, min(1.0, fraction)) * self._total_duration
+        fraction = max(0.0, min(1.0, fraction))
+        return fraction * self._total_duration
 
     def _on_mouse_down(self, event) -> None:
-        """Handle mouse button press for seeking.
-
-        Args:
-            event: tk.Event with x position
-
-        Logic:
-            - Jump to the clicked position
-            - Start drag state
-            - If not playing, start playback
-        """
         seconds = self._position_from_event(event)
         if seconds is None:
             return
         self._dragging = True
-        was_playing = self._is_playing
-        # When we're about to call play(), it reports the position itself; don't tell the
-        # host twice.
-        self._on_seek(seconds, notify=was_playing)
-        if not was_playing:
-            self.play()
+        self._was_playing_before_drag = self._is_playing
+        self._on_seek(seconds, notify=False)
 
     def _on_mouse_drag(self, event) -> None:
-        """Handle mouse drag for precise seeking.
-
-        Args:
-            event: tk.Event with x position
-
-        Logic:
-            - Map pointer x to a position on the bar (absolute, so click and drag agree)
-            - Update _current_position, progress bar and time label
-            - Call on_seek callback
-        """
         if not self._dragging:
             return
         seconds = self._position_from_event(event)
         if seconds is not None:
-            self._on_seek(seconds)
+            self._on_seek(seconds, notify=False)
 
-    def _on_mouse_up(self, event) -> None:
-        """Handle mouse button release.
-
-        Args:
-            event: tk.Event
-
-        Logic:
-            - Stop drag state
-            - Clamp position to valid range
-            - Resume the playback clock from the dropped position
-        """
+    def _on_mouse_up(self, _event=None) -> None:
         if not self._dragging:
             return
         self._dragging = False
         self._current_position = self._clamp_position(self._current_position)
-        if self._is_playing:
-            self._last_tick = time.monotonic()
+        self._refresh()
+
+        # While audio is playing, commit the final seek once, after the drag. While paused,
+        # leave the selected position here; App.on_play() will use it when playback resumes.
+        if self._was_playing_before_drag and self._is_playing:
+            self._notify_seek()
+        self._was_playing_before_drag = False
 
     def _on_play_pause_click(self) -> None:
-        """Play/Pause button handler: toggle, restarting from 0 if the audio had finished."""
         if self._is_playing:
             self.pause()
-            return
-        if self._total_duration and self._current_position >= self._total_duration:
-            self._current_position = 0.0
-        self.play()
+        else:
+            self.play()
 
-    # ---------- playback control ----------
+    # ---------- playback controls ----------
 
     def play(self) -> None:
-        """Start audio playback.
-
-        Logic:
-            - Set _is_playing = True
-            - Start the after() loop that advances position and refreshes the display
-            - Report the starting position through on_seek
-            - Does nothing if already playing or no duration has been set
-        """
-        if self._is_playing or not self._total_duration:
+        if not self._total_duration:
             return
-        self._is_playing = True
-        self._show_icon(self._pause_icon)
-        self._schedule_ticks()
-        self._refresh()
-        self._notify_seek()
+        if self._current_position >= self._total_duration:
+            self._current_position = 0.0
+        self.set_playing(True)
+        if self._play_callback is not None:
+            self._play_callback()
 
     def pause(self) -> None:
-        """Pause audio playback.
-
-        Logic:
-            - Set _is_playing = False
-            - Stop playback timer/loop
-            - Keep current position in _current_position
-        """
-        self._is_playing = False
-        self._cancel_ticks()
-        self._show_icon(self._play_icon)
+        if not self._is_playing:
+            return
+        self.set_playing(False)
+        if self._pause_callback is not None:
+            self._pause_callback()
 
     def stop(self) -> None:
-        """Stop playback and reset to beginning.
-
-        Logic:
-            - Set _is_playing = False
-            - Set _current_position = 0
-            - Reset progress bar to 0%
-            - Reset time label to "00:00/total"
-        """
-        self._is_playing = False
         self._dragging = False
-        self._cancel_ticks()
-        self._current_position = 0.0
-        self._show_icon(self._play_icon)
-        self._refresh()
+        self._was_playing_before_drag = False
+        self.set_playing(False)
+        self.update_position(0.0)
+        if self._stop_callback is not None:
+            self._stop_callback()
 
-    def set_position(self, fraction: float) -> None:
-        """Set playback position as fraction of total duration.
+    def set_playing(self, is_playing: bool) -> None:
+        self._is_playing = bool(is_playing)
+        self._play_button.configure(text="Ⅱ" if self._is_playing else "▶")
 
-        Args:
-            fraction: Float between 0.0 (start) and 1.0 (end)
+    # ---------- position API ----------
 
-        Logic:
-            - Clamp fraction to [0.0, 1.0]
-            - Calculate _current_position = fraction * total_duration
-            - Update progress bar and time label
-            - Call on_seek callback
-        """
-        fraction = max(0.0, min(1.0, fraction))
-        self._on_seek(fraction * (self._total_duration or 0.0))
-
-    def set_duration(self, duration: float) -> None:
-        """Set total audio duration.
-
-        Args:
-            duration: Total duration in seconds
-
-        Logic:
-            - Set _total_duration = duration
-            - Update time label to show "00:00/duration"
-            - If position > duration, clamp to duration
-        """
-        self._total_duration = max(0.0, float(duration))
+    def set_total_duration(self, duration: float | None) -> None:
+        self._total_duration = max(0.0, float(duration or 0.0)) or None
         self._current_position = self._clamp_position(self._current_position)
         self._refresh()
 
+    def get_position(self) -> float:
+        return self._current_position
+
+    def get_duration(self) -> float | None:
+        return self._total_duration
+
+    def set_position(self, seconds: float) -> None:
+        """Compatibility alias for an external clock update; never triggers on_seek."""
+        self.update_position(seconds)
+
     def update_position(self, position: float) -> None:
-        """Update current playback position (called during playback).
-
-        For a host that owns the real audio clock. Does not fire on_seek, and is ignored
-        while the user is dragging so it can't fight the pointer.
-
-        Args:
-            position: Current position in seconds
-        """
+        """Mirror PlaybackManager's clock without notifying it (prevents feedback loops)."""
         if self._dragging:
             return
-        self._current_position = self._clamp_position(position)
-        if self._is_playing:
-            self._last_tick = time.monotonic()  # don't double-count the time since last tick
+        self._current_position = self._clamp_position(float(position))
         self._refresh()
 
-    # ---------- formatting ----------
-
-    def _format_time(self, seconds: float) -> str:
-        """Format seconds as MM:SS (truncated, not rounded), e.g. 72.9 -> "01:12"."""
-        return fmt(max(0.0, seconds))
-
-    def _get_time_label_text(self) -> str:
-        """Get current time label text.
-
-        Returns:
-            "MM:SS/MM:SS" format (current/total)
-        """
-        current = self._format_time(self._current_position)
-        total = self._format_time(self._total_duration or 0.0)
-        return f"{current}/{total}"
-
-    # ---------- internals ----------
-
     def _on_seek(self, seconds: float, notify: bool = True) -> None:
-        """Move to a new position on the user's behalf (click, drag, set_position).
-
-        Logic:
-            - Update _current_position (clamped)
-            - Update progress bar and time label
-            - Restart the tick baseline so playback continues from the new spot
-            - Tell the host through the on_seek callback (unless notify=False)
-        """
-        self._current_position = self._clamp_position(seconds)
-        if self._is_playing:
-            self._last_tick = time.monotonic()
+        """Update the visual position; optionally notify the application of a user seek."""
+        self._current_position = self._clamp_position(float(seconds))
         self._refresh()
         if notify:
             self._notify_seek()
@@ -1596,112 +1601,36 @@ class Scrubber(tk.Frame):
         if self._seek_callback is not None:
             self._seek_callback(self._current_position)
 
-    def _schedule_ticks(self) -> None:
-        self._cancel_ticks()
-        self._last_tick = time.monotonic()
-        self._tick_job = self.after(self.TICK_MS, self._update_progress)
+    # ---------- display helpers ----------
 
-    def _cancel_ticks(self) -> None:
-        if self._tick_job is not None:
-            self.after_cancel(self._tick_job)
-            self._tick_job = None
+    def _clamp_position(self, position: float) -> float:
+        if self._total_duration is None:
+            return 0.0
+        return max(0.0, min(self._total_duration, position))
 
-    def _update_progress(self) -> None:
-        """One step of the playback loop; runs via after() while playing.
+    def _get_time_label_text(self) -> str:
+        current = fmt(self._current_position)
+        total = fmt(self._total_duration or 0.0)
+        return f"{current} / {total}"
 
-        Logic:
-            - Advance position by the wall-clock time since the last step (frozen while the
-              user is dragging)
-            - Update progress bar and time label
-            - At the end of the audio, stop (position stays at the end); otherwise reschedule
-        """
-        self._tick_job = None
-        if not self._is_playing:
-            return
-        now = time.monotonic()
-        if not self._dragging:
-            self._current_position = self._clamp_position(
-                self._current_position + (now - self._last_tick)
-            )
-        self._last_tick = now
-        self._refresh()
-        if self._current_position >= (self._total_duration or 0.0):
-            self._is_playing = False
-            self._show_icon(self._play_icon)
-            return
-        self._tick_job = self.after(self.TICK_MS, self._update_progress)
-
-    def _update_time_label(self) -> None:
-        """Update time label display."""
-        self._time_label.configure(text=self._get_time_label_text())
-
-    def _update_progress_bar(self) -> None:
-        """Update progress bar fill and playhead from the current position."""
+    def _refresh(self) -> None:
         duration = self._total_duration
         fraction = self._current_position / duration if duration else 0.0
         fraction = max(0.0, min(1.0, fraction))
         self._bar.set(fraction)
         self._playhead.place(relx=fraction, rely=0.5, anchor="center")
-
-    def _clamp_position(self, position: float) -> float:
-        """Clamp position to valid range [0, total_duration].
-
-        Args:
-            position: Position in seconds
-
-        Returns:
-            Clamped position in seconds (always 0 until a duration is set)
-        """
-        return max(0.0, min(self._total_duration or 0.0, position))
-
-    def _refresh(self) -> None:
-        """Refresh all displays: progress bar and time label."""
-        self._update_progress_bar()
-        self._update_time_label()
-
-    # ---------- public accessors ----------
-
-    def get_position(self) -> float:
-        """Get current playback position.
-
-        Returns:
-            Current position in seconds
-        """
-        return self._current_position
-
-    def get_duration(self) -> float | None:
-        """Get total audio duration.
-
-        Returns:
-            Total duration in seconds, or None if not set
-        """
-        return self._total_duration
+        self._time_label.configure(text=self._get_time_label_text())
 
     def reset(self) -> None:
-        """Reset scrubber to initial state (no audio loaded).
-
-        Logic:
-            - Set _is_playing = False
-            - Clear duration and set _current_position = 0
-            - Reset progress bar to 0%
-            - Reset time label to "00:00/00:00"
-        """
-        self._is_playing = False
         self._dragging = False
-        self._cancel_ticks()
+        self._was_playing_before_drag = False
+        self.set_playing(False)
         self._total_duration = None
         self._current_position = 0.0
-        self._show_icon(self._play_icon)
         self._refresh()
 
     def show(self) -> None:
-        """Show the Scrubber widget (restores the row/column it had before hide())."""
         self.grid(sticky="ew")
 
     def hide(self) -> None:
-        """Hide the Scrubber widget."""
         self.grid_remove()
-
-    def destroy(self) -> None:
-        self._cancel_ticks()  # a pending after() callback would otherwise fire on a dead widget
-        super().destroy()
