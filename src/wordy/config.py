@@ -7,6 +7,15 @@ MODEL_DIR = MODELS_DIR / "whisper-base"
 DIARIZATION_DIR = MODELS_DIR / "pyannote-speaker-diarization-community-1"
 SAMPLE_RATE = 16000
 
+BASE_DIR = Path(__file__).resolve().parent
+ASSETS_DIR = BASE_DIR / "assets"
+
+ICON_SIZE = (16, 16)
+
+
+def asset(name: str) -> Path:
+    return ASSETS_DIR / name
+
 
 def pick_device(force_cpu: bool):
     """GPU by default (CUDA, then Apple MPS), CPU if forced or nothing else is available."""

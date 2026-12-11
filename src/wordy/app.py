@@ -5,6 +5,15 @@ in a worker thread and communicate with the UI through a queue. Playback positio
 read from PlaybackManager and mirrored into the Scrubber.
 """
 
+# ------------------------ TODO List ------------------------------
+# 2. Chat bubbles not on left or right
+# 3. Clicking on speaker names is clunky and shouldn't play audio
+# 4. Progress bar is not connected
+# 5. Clean code of comments and BS
+# 6. Scrubber bar ui is ugly
+# 7. UI style needs reword
+# 8. BUG: can't seek when paused
+
 import os
 import queue
 import re
@@ -19,10 +28,11 @@ from tkinter import filedialog, messagebox, simpledialog
 import customtkinter as ctk
 
 from wordy.audio_io import load_audio
-from wordy.config import SAMPLE_RATE, pick_device
+from wordy.config import ICON_SIZE, SAMPLE_RATE, pick_device
 from wordy.export import ExportManager
 from wordy.playback import PlaybackManager
 from wordy.session import SessionManager
+from wordy.utils import load_icon
 
 STAGES = ["decode", "transcribe", "diarize", "ready"]
 
@@ -282,7 +292,8 @@ class App(tk.Tk):
             try:
                 self.playback.stop()
             except Exception:
-                pass
+                pass  # FIX: added error logging
+
         self.main_screen.chat._commit_active()
         self.main_screen.chat.attach_empty()
         self.playback = None
@@ -1012,17 +1023,6 @@ class Bubble(ctk.CTkFrame):
 class ChatView(tk.Frame):
     """Viewer of transcription bubbles.
 
-    Component tree:
-        App -> MainScreen -> ChatView -> Bubble (xN)
-
-    Data flow:
-        1. Load: attach(session, playback) renders session.bubbles / session.speakers.
-        2. Edit: click a word -> a CTkEntry replaces the text of that bubble; Enter or a click
-                 elsewhere commits (session.update_bubble), Escape cancels. Word timestamps are
-                 not recomputed: the k-th word of the new text keeps the k-th word's timing.
-        3. Rename: double-click a speaker header -> dialog -> session.update_speaker_name ->
-                   re-render, so renamed speakers that now touch merge into one Bubble.
-
     Mouse map:
         speaker header   left-click  play the turn                 double-click  rename
                          right-click play the turn +/- 0.5 s
@@ -1057,6 +1057,7 @@ class ChatView(tk.Frame):
         self._bubbles: list[Bubble] = []  # Bubble widgets, top to bottom
         self._bubble_for: dict[int, Bubble] = {}  # transcript bubble index -> widget showing it
         self._edit_mode_index: int | None = None  # transcript bubble being edited
+        self._wheel_accum = 0.0
 
         self._canvas = tk.Canvas(
             self,
@@ -1076,6 +1077,7 @@ class ChatView(tk.Frame):
         self.bind_all("<Button-4>", self._on_wheel, add="+")
         self.bind_all("<Button-5>", self._on_wheel, add="+")
         self.winfo_toplevel().bind("<Button-1>", self._on_global_click, add="+")
+        self._bind_touchpad()
 
         if self.session is not None:
             self.render_bubbles(self.session.bubbles, self.session.speakers)
@@ -1357,8 +1359,19 @@ class ChatView(tk.Frame):
             w = w.master
         return False
 
+    def _pointer_inside(self, x_root: int, y_root: int) -> bool:
+        try:
+            w = self.winfo_containing(x_root, y_root)
+        except KeyError, tk.TclError:
+            return False
+        while w is not None:
+            if w == self:
+                return True
+            w = w.master
+        return False
+
     def _on_wheel(self, event) -> None:
-        if not self._pointer_inside(event):
+        if not self._pointer_inside(event.x_root, event.y_root):
             return
         if event.num == 4:
             units = -3
@@ -1367,9 +1380,36 @@ class ChatView(tk.Frame):
         elif sys.platform == "darwin":
             units = -event.delta
         else:
-            units = -3 * int(event.delta / 120)
+            # 120 -> 3 units for a mouse wheel; small trackpad deltas add up
+            self._wheel_accum += -event.delta / 40
+            units = int(self._wheel_accum)
+            self._wheel_accum -= units
         if units:
             self._canvas.yview_scroll(units, "units")
+
+    def _bind_touchpad(self) -> None:
+        """Tk 9 sends trackpad scrolling as <TouchpadScroll>, not <MouseWheel>."""
+        cmd = self.register(self._on_touchpad)
+        try:
+            self.tk.call("bind", "all", "<TouchpadScroll>", f"+{cmd} %X %Y %D")
+        except tk.TclError:
+            pass  # Tk 8.6 doesn't know this event; <MouseWheel> covers it there
+
+    def _on_touchpad(self, x_root, y_root, packed) -> None:
+        if not self._pointer_inside(int(x_root), int(y_root)):
+            return
+        _dx, dy = (
+            int(float(v))
+            for v in self.tk.splitlist(self.tk.call("tk::PreciseScrollDeltas", packed))
+        )
+        bbox = self._canvas.bbox("all")
+        if not dy or not bbox:
+            return
+        total = bbox[3] - bbox[1]
+        if total <= self._canvas.winfo_height():
+            return
+        # dy is in pixels; move the view by -dy, like Tk's own bindings do
+        self._canvas.yview_moveto(self._canvas.yview()[0] - dy / total)
 
 
 class Scrubber(tk.Frame):
@@ -1423,29 +1463,22 @@ class Scrubber(tk.Frame):
         self._create_time_label()
         self._refresh()
 
-    # ---------- construction ----------
-
     def _create_controls(self) -> None:
         controls = ctk.CTkFrame(self, fg_color="transparent", corner_radius=0)
         controls.grid(row=0, column=0, padx=(self.SPACING, self.SPACING), sticky="w")
 
+        self.play_icon = load_icon("play-solid-full.png", ICON_SIZE)
+        self.pause_icon = load_icon("pause-solid-full.png", ICON_SIZE)
+
         self._play_button = ctk.CTkButton(
             controls,
-            text="▶",
+            text="",
+            image=self.play_icon,
             width=self.BUTTON_WIDTH,
             height=self.SCRUBBER_HEIGHT - 4,
             command=self._on_play_pause_click,
         )
         self._play_button.pack(side="left")
-
-        self._stop_button = ctk.CTkButton(
-            controls,
-            text="■",
-            width=self.STOP_WIDTH,
-            height=self.SCRUBBER_HEIGHT - 4,
-            command=self.stop,
-        )
-        self._stop_button.pack(side="left", padx=(4, 0))
 
     def _create_progress_bar(self) -> None:
         self._bar_frame = ctk.CTkFrame(
@@ -1492,8 +1525,6 @@ class Scrubber(tk.Frame):
         )
         self._time_label.grid(row=0, column=2, sticky="e", padx=(0, self.SPACING))
 
-    # ---------- user interaction ----------
-
     def _position_from_event(self, event) -> float | None:
         width = self._bar.winfo_width()
         if not self._total_duration or width <= 1:
@@ -1536,8 +1567,6 @@ class Scrubber(tk.Frame):
         else:
             self.play()
 
-    # ---------- playback controls ----------
-
     def play(self) -> None:
         if not self._total_duration:
             return
@@ -1554,19 +1583,9 @@ class Scrubber(tk.Frame):
         if self._pause_callback is not None:
             self._pause_callback()
 
-    def stop(self) -> None:
-        self._dragging = False
-        self._was_playing_before_drag = False
-        self.set_playing(False)
-        self.update_position(0.0)
-        if self._stop_callback is not None:
-            self._stop_callback()
-
     def set_playing(self, is_playing: bool) -> None:
         self._is_playing = bool(is_playing)
-        self._play_button.configure(text="Ⅱ" if self._is_playing else "▶")
-
-    # ---------- position API ----------
+        self._play_button.configure(image=self.pause_icon if self._is_playing else self.play_icon)
 
     def set_total_duration(self, duration: float | None) -> None:
         self._total_duration = max(0.0, float(duration or 0.0)) or None
@@ -1600,8 +1619,6 @@ class Scrubber(tk.Frame):
     def _notify_seek(self) -> None:
         if self._seek_callback is not None:
             self._seek_callback(self._current_position)
-
-    # ---------- display helpers ----------
 
     def _clamp_position(self, position: float) -> float:
         if self._total_duration is None:
