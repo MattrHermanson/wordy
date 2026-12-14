@@ -1,14 +1,13 @@
 """Tk main thread owns widgets and session state; a worker thread decodes/transcribes and reports via a queue. Playback position is read from PlaybackManager into the Scrubber."""
 
 # ------------------------ TODO List ------------------------------
-# 2. Scrubber bar ui is ugly
-# 3. UI style needs reword
-# 4. What is progress time for, pretty useless rn.
-# 5. Better progress bar interpolation
-# 5. Editing speaker ui should be inplace and not open a modal
-# 6. Menu bar settings and settings page.
-# 7. Ability to rerun transcription
-# 8. Clicking on a chat bubble word to edit should put the cursor at the end of the word
+# 1. Scrubber bar ui is ugly
+# 2. UI style needs reword
+# 3. What is progress time for, pretty useless rn.
+# 4. Better progress bar interpolation
+# 5. Menu bar settings and settings page.
+# 6. Ability to rerun transcription
+# 7. Clicking on a chat bubble word to edit should put the cursor at the end of the word
 
 import os
 import queue
@@ -1232,15 +1231,16 @@ class ChatView(tk.Frame):
         self._play(word["start"] - PLAY_PADDING, min(bubble["end"], word["end"] + PLAY_PADDING))
 
     @staticmethod
-    def _word_offset(text: str, word_index: int) -> int:
+    def _word_end(text: str, word_index: int) -> int:
+        """Character offset just after the clicked word token."""
         matches = list(WORD_RE.finditer(text))
         if not matches:
             return 0
-        return matches[min(word_index, len(matches) - 1)].start()
+        return matches[min(word_index, len(matches) - 1)].end()
 
     def enter_edit_mode(self, index: int, word_index: int) -> None:
-        """Replace the text of bubble `index` with an entry, cursor at the clicked word. Any other
-        edit in progress is committed first."""
+        """Replace the text of bubble `index` with an entry, cursor at the end of the clicked
+        word. Any other edit in progress is committed first."""
         if self._speaker_edit_widget is not None:
             self._commit_speaker_edit()
         if self._edit_mode_index is not None and self._edit_mode_index != index:
@@ -1248,7 +1248,7 @@ class ChatView(tk.Frame):
         widget = self._bubble_for.get(index)
         if widget is None:
             return
-        offset = self._word_offset(self.bubble_text(index), word_index)
+        offset = self._word_end(self.bubble_text(index), word_index)
         if self._edit_mode_index == index and widget.entry is not None:
             widget.entry.icursor(offset)  # already editing this one: just move the cursor
             widget.entry.focus_set()
@@ -1294,9 +1294,7 @@ class ChatView(tk.Frame):
         index = self._edit_mode_index
         if index is not None:
             widget = self._bubble_for.get(index)
-            text = (
-                widget.entry.get() if widget is not None and widget.entry is not None else None
-            )
+            text = widget.entry.get() if widget is not None and widget.entry is not None else None
             if text is None:
                 text = self.bubble_text(index)
             self.commit_edit(index, text)
