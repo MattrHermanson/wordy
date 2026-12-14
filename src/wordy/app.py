@@ -1,15 +1,14 @@
 """Tk main thread owns widgets and session state; a worker thread decodes/transcribes and reports via a queue. Playback position is read from PlaybackManager into the Scrubber."""
 
 # ------------------------ TODO List ------------------------------
-# 1. (done) Progress bar is connected
-# 2. Chat bubbles not on left or right
-# 3. Clicking on speaker names is clunky and shouldn't play audio
-# 4. Clean code of comments and BS
-# 5. Scrubber bar ui is ugly
-# 6. UI style needs reword
-# 7. BUG: can't seek when paused
-# 8. What is progress time for, pretty useless rn.
-# 9. Better progress bar interpolation
+# 1. Chat bubbles not on left or right
+# 2. Clicking on speaker names is clunky and shouldn't play audio
+# 3. Scrubber bar ui is ugly
+# 4. UI style needs reword
+# 5. BUG: can't seek when paused
+# 6. What is progress time for, pretty useless rn.
+# 7. Better progress bar interpolation
+# 8. BUG: speaker bubbles don't reorganize when named the same
 
 import os
 import queue
@@ -734,12 +733,22 @@ class Bubble(ctk.CTkFrame):
     BODY_FG = ("gray10", "gray90")  # (light mode, dark mode)
     BODY_BG = ("white", "gray20")
 
-    def __init__(self, parent, chat: ChatView, indices: list[int], speaker_name: str, accent: str):
+    def __init__(
+        self,
+        parent,
+        chat: ChatView,
+        indices: list[int],
+        speaker_id: str,
+        speaker_name: str,
+        accent: str,
+    ):
         super().__init__(parent, corner_radius=10, fg_color=self.BODY_BG)
         self.chat = chat
         self.indices = list(indices)
+        self.speaker_id = speaker_id
         self.speaker_name = speaker_name
-        self.key = (tuple(self.indices), speaker_name)  # lets ChatView reuse unchanged widgets
+        # Lets ChatView reuse unchanged widgets, including when a bubble changes lane.
+        self.key = (tuple(self.indices), self.speaker_id, self.speaker_name)
         self.entry: ctk.CTkEntry | None = None  # set while one of our bubbles is being edited
         self._segments: list[tk.Widget] = []  # widgets currently inside text_container
         self._text_sig: tuple | None = None  # texts last rendered; None forces a rebuild
@@ -1002,13 +1011,14 @@ class ChatView(tk.Frame):
             self.render_bubbles(self.session.bubbles, self.session.speakers)
 
     def _configure_grid(self) -> None:
-        """Canvas + vertical scrollbar; bubbles live in a frame inside the canvas."""
+        """Canvas + vertical scrollbar; bubbles live in a two-lane frame inside the canvas."""
         self.columnconfigure(0, weight=1)
         self.rowconfigure(0, weight=1)
         self._canvas.configure(yscrollcommand=self._vbar.set)
         self._canvas.grid(row=0, column=0, sticky="nsew")
         self._vbar.grid(row=0, column=1, sticky="ns")
-        self._chat.columnconfigure(0, weight=1)
+        self._chat.columnconfigure(0, weight=1, uniform="bubble_lane")
+        self._chat.columnconfigure(1, weight=1, uniform="bubble_lane")
         self._window = self._canvas.create_window((0, 0), window=self._chat, anchor="nw")
         self._canvas.bind(
             "<Configure>", lambda e: self._canvas.itemconfigure(self._window, width=e.width)
@@ -1028,35 +1038,49 @@ class ChatView(tk.Frame):
         self.playback = None
 
     def render_bubbles(self, bubbles: list[dict], speakers: dict[str, str]) -> None:
-        """Render contiguous same-name bubbles as one Bubble, reusing unchanged widgets and
-        committing any edit first."""
+        """Render contiguous same-speaker bubbles as one Bubble in the speaker's lane, reusing
+        unchanged widgets and committing any edit first. The first speaker is on the left; the
+        rest are on the right."""
         self._commit_active()
         self._bubble_data = bubbles
         self._speakers = speakers
 
-        groups: list[tuple[str, list[int]]] = []
+        groups: list[tuple[str, str, list[int]]] = []  # speaker id, display name, indices
         for i, b in enumerate(bubbles):
-            name = speakers.get(b.get("speaker", ""), b.get("speaker", ""))
-            if groups and groups[-1][0] == name:
-                groups[-1][1].append(i)
+            sid = b.get("speaker", "")
+            name = speakers.get(sid, sid)
+            if groups and groups[-1][0] == sid:
+                groups[-1][2].append(i)
             else:
-                groups.append((name, [i]))
+                groups.append((sid, name, [i]))
 
+        left_sid = bubbles[0].get("speaker", "") if bubbles else None
         speaker_ids = list(speakers)
         old = {w.key: w for w in self._bubbles}
         self._bubbles = []
         self._bubble_for = {}
-        for row, (name, indices) in enumerate(groups):
-            widget = old.pop((tuple(indices), name), None)
+        for row, (sid, name, indices) in enumerate(groups):
+            widget = old.pop((tuple(indices), sid, name), None)
             if widget is None:
-                sid = bubbles[indices[0]].get("speaker", "")
                 color_i = speaker_ids.index(sid) if sid in speaker_ids else len(speaker_ids)
                 widget = Bubble(
-                    self._chat, self, indices, name, SPEAKER_COLORS[color_i % len(SPEAKER_COLORS)]
+                    self._chat,
+                    self,
+                    indices,
+                    sid,
+                    name,
+                    SPEAKER_COLORS[color_i % len(SPEAKER_COLORS)],
                 )
             else:
                 widget.refresh()
-            widget.grid(row=row, column=0, sticky="ew", padx=12, pady=4)
+            left = sid == left_sid
+            widget.grid(
+                row=row,
+                column=0 if left else 1,
+                sticky="ew",
+                padx=(12, 6) if left else (6, 12),
+                pady=4,
+            )
             self._bubbles.append(widget)
             for i in indices:
                 self._bubble_for[i] = widget
