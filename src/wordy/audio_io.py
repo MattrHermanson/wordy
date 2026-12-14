@@ -1,5 +1,3 @@
-"""Decode an audio file to a 16 kHz mono float32 NumPy array (no truncation)."""
-
 import librosa
 import numpy as np
 

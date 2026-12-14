@@ -1,5 +1,3 @@
-"""Audio playback with sounddevice. Play a time range, stop, and ask where we are."""
-
 import time
 
 import numpy as np
@@ -17,7 +15,7 @@ class PlaybackManager:
         self._t0 = 0.0
 
     def play(self, start: float = 0.0, end: float | None = None) -> None:
-        """Play audio[start:end] in seconds. Replaces whatever is playing."""
+        """Play audio[start:end] in seconds, replacing whatever is playing."""
         self.stop()
         end = self.duration if end is None else min(end, self.duration)
         start = max(0.0, min(start, end))
@@ -35,7 +33,6 @@ class PlaybackManager:
         self._playing = False
 
     def position(self) -> float:
-        """Current playback time in seconds."""
         if not self._playing:
             return self._start
         return min(self._end, self._start + (time.monotonic() - self._t0))

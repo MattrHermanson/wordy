@@ -1,10 +1,4 @@
-"""Whisper (word timestamps) + pyannote (speaker turns) -> speaker bubbles.
-
-Bubble schema (shared with session.py, export.py, playback.py, app.py):
-    {"speaker": str, "start": float, "end": float, "text": str, "words": [word], "edited": bool}
-    word = {"start": float, "end": float, "text": str}
-Speakers: {pyannote_id: display_name}
-"""
+"""Whisper (word timestamps) + pyannote (speaker turns) -> speaker bubbles. Bubble: {"speaker", "start", "end", "text", "words", "edited"}; speakers maps pyannote id -> display name."""
 
 import gc
 
@@ -17,7 +11,6 @@ from transformers.utils import logging as hf_logging
 from wordy.config import DIARIZATION_DIR, MODEL_DIR, SAMPLE_RATE
 
 hf_logging.set_verbosity_error()
-# hf_logging.disable_progress_bar()
 
 CHUNK_S = 30
 STRIDE_S = 5
