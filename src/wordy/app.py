@@ -1,12 +1,13 @@
 """Tk main thread owns widgets and session state; a worker thread decodes/transcribes and reports via a queue. Playback position is read from PlaybackManager into the Scrubber."""
 
 # ------------------------ TODO List ------------------------------
-# 2. Clicking on speaker names is clunky and shouldn't play audio
-# 3. Scrubber bar ui is ugly
-# 4. UI style needs reword
-# 5. BUG: can't seek when paused
-# 6. What is progress time for, pretty useless rn.
-# 7. Better progress bar interpolation
+# 2. Scrubber bar ui is ugly
+# 3. UI style needs reword
+# 4. What is progress time for, pretty useless rn.
+# 5. Better progress bar interpolation
+# 5. Editing speaker ui should be inplace and not open a modal
+# 6. Menu bar settings and settings page.
+# 7. Ability to rerun transcription
 
 import os
 import queue
@@ -729,8 +730,8 @@ SPEAKER_COLORS = ["#3b82f6", "#e5484d", "#16a34a", "#d97706", "#9333ea", "#0891b
 
 
 class Bubble(ctk.CTkFrame):
-    """One speaker turn: header (click plays, double-click renames) plus merged bubble text. In
-    edit mode one bubble's text is replaced by an entry while neighbours stay visible."""
+    """One speaker turn: header (any click renames the speaker) plus merged bubble text. In edit
+    mode one bubble's text is replaced by an entry while neighbours stay visible."""
 
     BODY_FG = ("gray10", "gray90")  # (light mode, dark mode)
     BODY_BG = ("white", "gray20")
@@ -760,10 +761,8 @@ class Bubble(ctk.CTkFrame):
             font=FONT_SPEAKER,
         )
         self.speaker_label.grid(row=0, column=0, sticky="ew", padx=12, pady=(8, 0))
-        self.speaker_label.bind("<Button-1>", lambda e: chat.play_group(self.indices))
-        self.speaker_label.bind("<Double-Button-1>", lambda e: chat.rename_speaker_of(self.indices))
-        for seq in RIGHT_CLICK_EVENTS:
-            self.speaker_label.bind(seq, lambda e: chat.play_group(self.indices, PLAY_PADDING))
+        for seq in ("<Button-1>", *RIGHT_CLICK_EVENTS):
+            self.speaker_label.bind(seq, lambda e: chat.rename_speaker_of(self.indices))
 
         self.text_container = ctk.CTkFrame(self, fg_color="transparent", corner_radius=0)
         self.text_container.grid(row=1, column=0, sticky="ew", padx=12, pady=(2, 10))
@@ -956,9 +955,8 @@ class Bubble(ctk.CTkFrame):
 
 
 class ChatView(tk.Frame):
-    """Transcript view. Header: click plays, double-click renames, right-click plays +/-0.5s;
-    word: click edits at that word, right-click plays +/-0.5s. Word tags are b<bubble>_w<word>,
-    mapping to bubble["words"][N]."""
+    """Transcript view. Header: any click edits the speaker name; word: click edits at that word,
+    right-click plays +/-0.5s. Word tags are b<bubble>_w<word>, mapping to bubble["words"][N]."""
 
     def __init__(
         self,
