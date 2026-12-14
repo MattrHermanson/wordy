@@ -7,7 +7,7 @@
 # 4. Better progress bar interpolation
 # 5. Menu bar settings and settings page.
 # 6. Ability to rerun transcription
-# 7. Clicking on a chat bubble word to edit should put the cursor at the end of the word
+# 7. Move settings to Apple sub menu instead of having its own thing in the menu bar
 
 import os
 import queue
@@ -27,6 +27,8 @@ from wordy.config import ICON_SIZE, SAMPLE_RATE, pick_device
 from wordy.export import ExportManager
 from wordy.playback import PlaybackManager
 from wordy.session import SessionManager
+from wordy.settings import SettingsStore
+from wordy.settings_window import SettingsWindow
 from wordy.utils import load_icon
 
 STAGES = ["decode", "transcribe", "diarize", "ready"]
@@ -48,16 +50,23 @@ FONT_STATUS: ctk.CTkFont
 FONT_BODY: ctk.CTkFont
 FONT_SPEAKER: ctk.CTkFont
 
+FONT_SIZE_PRESETS = {
+    "small": {"button": 16, "status": 12, "body": 14, "speaker": 11},
+    "medium": {"button": 18, "status": 13, "body": 16, "speaker": 12},
+    "large": {"button": 20, "status": 14, "body": 18, "speaker": 13},
+}
 
-def init_fonts() -> None:
+
+def init_fonts(text_size: str = "medium") -> None:
     # TODO: load bundled custom fonts here in the future.
     family = "Arial"
+    sizes = FONT_SIZE_PRESETS.get(text_size, FONT_SIZE_PRESETS["medium"])
 
     global FONT_BUTTON, FONT_STATUS, FONT_BODY, FONT_SPEAKER
-    FONT_BUTTON = ctk.CTkFont(family=family, size=18)
-    FONT_STATUS = ctk.CTkFont(family=family, size=13)
-    FONT_BODY = ctk.CTkFont(family=family, size=16)
-    FONT_SPEAKER = ctk.CTkFont(family=family, size=12, weight="bold")
+    FONT_BUTTON = ctk.CTkFont(family=family, size=sizes["button"])
+    FONT_STATUS = ctk.CTkFont(family=family, size=sizes["status"])
+    FONT_BODY = ctk.CTkFont(family=family, size=sizes["body"])
+    FONT_SPEAKER = ctk.CTkFont(family=family, size=sizes["speaker"], weight="bold")
 
 
 def fmt(seconds: float) -> str:
@@ -71,7 +80,9 @@ class App(tk.Tk):
 
     def __init__(self, force_cpu: bool = False) -> None:
         super().__init__()
-        init_fonts()
+        self.settings = SettingsStore.load()
+        ctk.set_appearance_mode(self.settings.get("appearance_mode"))
+        init_fonts(self.settings.get("text_size"))
         self.title("Wordy")
         self.geometry("800x600")
         self.minsize(640, 420)
@@ -88,6 +99,7 @@ class App(tk.Tk):
         self._stage_fraction: dict[str, float] = {}  # 0..1 within the active stage
         self._last_export_dir: str | None = None
         self._time_start: float | None = None
+        self._settings_window: SettingsWindow | None = None
 
         self._build_menu()
 
@@ -101,9 +113,46 @@ class App(tk.Tk):
         self.main_screen.grid_remove()
         self.current = "nofile"
 
+        self._bind_settings()
         self._render_stages()
         self.protocol("WM_DELETE_WINDOW", self.on_quit)
         self._tick_job = self.after(100, self._tick)
+
+    def _bind_settings(self) -> None:
+        """Connect settings with live effects to the running app. Settings read directly where
+        used need no entry here."""
+        self._setting_appliers = {
+            "appearance_mode": ctk.set_appearance_mode,
+            "text_size": self._apply_text_size,
+            "audio_output_device": self._apply_audio_output_device,
+        }
+        for key, applier in self._setting_appliers.items():
+            applier(self.settings.get(key))
+            self.settings.subscribe(key, applier)
+
+    def _apply_text_size(self, text_size: str) -> None:
+        sizes = FONT_SIZE_PRESETS.get(text_size, FONT_SIZE_PRESETS["medium"])
+        FONT_BUTTON.configure(size=sizes["button"])
+        FONT_STATUS.configure(size=sizes["status"])
+        FONT_BODY.configure(size=sizes["body"])
+        FONT_SPEAKER.configure(size=sizes["speaker"])
+        self.main_screen.chat.refresh_fonts()
+
+    def _apply_audio_output_device(self, device: str) -> None:
+        if self.playback is not None:
+            self.playback.set_output_device(device)
+
+    def open_settings(self) -> None:
+        if self._settings_window is not None and self._settings_window.winfo_exists():
+            self._settings_window.lift()
+            self._settings_window.focus_force()
+            return
+        self._settings_window = SettingsWindow(
+            self, self.settings, on_close=self._on_settings_closed
+        )
+
+    def _on_settings_closed(self) -> None:
+        self._settings_window = None
 
     def _show_main_screen(self) -> None:
         self.no_file_screen.grid_remove()
@@ -131,10 +180,17 @@ class App(tk.Tk):
         file_menu.add_separator()
         file_menu.add_command(label="Quit", accelerator=f"{accel}+Q", command=self.on_quit)
         menubar.add_cascade(label="File", menu=file_menu)
+
+        settings_menu = tk.Menu(menubar, tearoff=0)
+        settings_menu.add_command(
+            label="Settings...", accelerator=f"{accel}+,", command=self.open_settings
+        )
+        menubar.add_cascade(label="Settings", menu=settings_menu)
         self.config(menu=menubar)
         self.bind(f"<{mod}-o>", lambda _event: self.on_open())
         self.bind(f"<{mod}-e>", lambda _event: self.on_export())
         self.bind(f"<{mod}-q>", lambda _event: self.on_quit())
+        self.bind(f"<{mod}-comma>", lambda _event: self.open_settings())
 
     def on_open(self) -> None:
         if self.busy:
@@ -190,7 +246,8 @@ class App(tk.Tk):
         """Decode and optionally transcribe off the UI thread; the worker only sends queue
         messages, all widget/session changes happen on the Tk thread."""
         event_queue = self._q
-        force_cpu = self.force_cpu
+        force_cpu = self.force_cpu or self.settings.get("processing_device") == "cpu"
+        batch_size = int(self.settings.get("whisper_batch_size"))
 
         def work() -> None:
             try:
@@ -213,6 +270,7 @@ class App(tk.Tk):
                         on_progress=lambda stage, fraction: event_queue.put(
                             ("progress", stage, fraction)
                         ),
+                        batch_size=batch_size,
                     )
 
                 event_queue.put(("done", audio, result))
@@ -276,7 +334,9 @@ class App(tk.Tk):
 
         session = self.session
         try:
-            self.playback = PlaybackManager(audio, SAMPLE_RATE)
+            self.playback = PlaybackManager(
+                audio, SAMPLE_RATE, self.settings.get("audio_output_device")
+            )
             if result is not None:
                 session.bubbles = result["bubbles"]
                 session.speakers = result["speakers"]
@@ -399,7 +459,12 @@ class App(tk.Tk):
         if not export_path:
             return
 
-        exporter = ExportManager(self.session, export_path)
+        exporter = ExportManager(
+            self.session,
+            export_path,
+            include_speakers=self.settings.get("export_include_speakers"),
+            include_timestamps=self.settings.get("export_include_timestamps"),
+        )
         if exporter.export_to_text():
             self._last_export_dir = os.path.dirname(export_path) or "."
             messagebox.showinfo("Exported", f"Wrote {export_path}")
@@ -447,7 +512,7 @@ class MainScreen(tk.Frame):
     def __init__(self, parent, app: App) -> None:
         super().__init__(parent)
         self.status = StatusBar(self)
-        self.chat = ChatView(self, on_playback_started=app.on_chat_playback)
+        self.chat = ChatView(self, settings=app.settings, on_playback_started=app.on_chat_playback)
         self.scrubber = Scrubber(
             self,
             on_seek=app.on_scrubber_seek,
@@ -722,7 +787,6 @@ else:
 
 WORD_RE = re.compile(r"\S+")  # one match == one word of a bubble's text
 WORD_TAG_RE = re.compile(r"^b(\d+)_w(\d+)$")  # tag name: b<bubble index>_w<word index>
-PLAY_PADDING = 0.5  # seconds of context added by right-click playback
 
 # Speaker accent colours, picked by the speaker's position in session.speakers so a rename
 # never changes a speaker's colour.
@@ -826,6 +890,16 @@ class Bubble(ctk.CTkFrame):
         tb.grid(row=0, column=0, sticky="ew")
         self._segments = [tb]
         self._text_sig = self._current_sig()
+
+    def refresh_font(self) -> None:
+        """Update the tk.Text font and row height after the global body font size changes."""
+        scale = ctk.ScalingTracker.get_widget_scaling(self)
+        self._text_font.configure(size=-round(FONT_BODY.cget("size") * scale))
+        for seg in self._segments:
+            if isinstance(seg, tk.Text):
+                seg.configure(font=self._text_font)
+                seg._wordy_fit_width = None
+                self._fit(seg, seg.winfo_width())
 
     def focus_text(self) -> None:
         if self._segments and isinstance(self._segments[0], tk.Text):
@@ -955,7 +1029,7 @@ class Bubble(ctk.CTkFrame):
         if hit:
             self.chat.on_word_play(hit[0], hit[1])
         else:
-            self.chat.play_group(self.indices, PLAY_PADDING)
+            self.chat.play_group(self.indices, self.chat.playback_padding())
         return "break"
 
     def enter_edit(self, index: int, text: str, offset: int) -> None:
@@ -994,7 +1068,8 @@ class Bubble(ctk.CTkFrame):
 
 class ChatView(tk.Frame):
     """Transcript view. Header: any click edits the speaker name; word: click edits at that word,
-    right-click plays +/-0.5s. Word tags are b<bubble>_w<word>, mapping to bubble["words"][N]."""
+    right-click plays with the configured context. Word tags are b<bubble>_w<word>, mapping to
+    bubble["words"][N]."""
 
     def __init__(
         self,
@@ -1002,6 +1077,7 @@ class ChatView(tk.Frame):
         session_manager: SessionManager | None = None,
         playback_manager: PlaybackManager | None = None,
         on_playback_started=None,
+        settings: SettingsStore | None = None,
     ):
         """Create the scrollable view. With a session, render it straight away; otherwise the view
         stays empty until attach() is called (MainScreen builds it before a file is open)."""
@@ -1009,6 +1085,7 @@ class ChatView(tk.Frame):
         self.session = session_manager
         self.playback = playback_manager
         self._on_playback_started = on_playback_started
+        self.settings = settings if settings is not None else SettingsStore()
         self._speakers: dict[str, str] = {}
         self._bubble_data: list[dict] = []
         self._bubbles: list[Bubble] = []  # Bubble widgets, top to bottom
@@ -1219,16 +1296,24 @@ class ChatView(tk.Frame):
         first, last = self.get_bubble(indices[0]), self.get_bubble(indices[-1])
         self._play(first["start"] - padding, last["end"] + padding)
 
+    def playback_padding(self) -> float:
+        return float(self.settings.get("playback_context"))
+
+    def refresh_fonts(self) -> None:
+        for widget in self._bubbles:
+            widget.refresh_font()
+
     def on_word_play(self, bubble_index: int, word_index: int) -> None:
-        """Play a word +/-0.5s, clamped to its bubble. Words added by an edit reuse the last known
-        timing; a bubble with no timings plays whole."""
+        """Play a word with the configured context, clamped to its bubble. Words added by an edit
+        reuse the last known timing; a bubble with no timings plays whole."""
         bubble = self.get_bubble(bubble_index)
         words = bubble.get("words") or []
+        padding = self.playback_padding()
         if not words:
-            self.on_bubble_play(bubble_index, PLAY_PADDING)
+            self.on_bubble_play(bubble_index, padding)
             return
         word = words[min(word_index, len(words) - 1)]
-        self._play(word["start"] - PLAY_PADDING, min(bubble["end"], word["end"] + PLAY_PADDING))
+        self._play(word["start"] - padding, min(bubble["end"], word["end"] + padding))
 
     @staticmethod
     def _word_end(text: str, word_index: int) -> int:

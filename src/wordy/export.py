@@ -4,9 +4,18 @@ import os
 
 
 class ExportManager:
-    def __init__(self, session_manager, export_path: str | None = None) -> None:
+    def __init__(
+        self,
+        session_manager,
+        export_path: str | None = None,
+        *,
+        include_speakers: bool = True,
+        include_timestamps: bool = True,
+    ) -> None:
         self.session_manager = session_manager
         self._custom_export_path = export_path
+        self._include_speakers = include_speakers
+        self._include_timestamps = include_timestamps
 
     def generate_export_path(self, source_path: str) -> str:
         parent = os.path.dirname(source_path)
@@ -25,7 +34,7 @@ class ExportManager:
         return bool(self.session_manager.bubbles)
 
     def export_to_text(self) -> bool:
-        """Write 'Speaker <name> (MM:SS)' blocks using edited text and renamed speakers."""
+        """Write edited, renamed transcript blocks, optionally with speaker names and timestamps."""
         if not self._validate_session():
             return False
 
@@ -42,7 +51,13 @@ class ExportManager:
                     display_name = self.session_manager.get_speaker_display_name(speaker_id)
                     end_time = bubble.get("end", 0.0)
 
-                    f.write(f"Speaker {display_name} ({self._format_timestamp(end_time)})\n")
+                    header = []
+                    if self._include_speakers:
+                        header.append(f"Speaker {display_name}")
+                    if self._include_timestamps:
+                        header.append(f"({self._format_timestamp(end_time)})")
+                    if header:
+                        f.write(" ".join(header) + "\n")
 
                     text = bubble.get("text", "")
                     f.write(text + "\n")

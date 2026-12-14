@@ -1,0 +1,194 @@
+"""Settings window generated from the declarative pages and settings in wordy.settings."""
+
+import tkinter as tk
+from collections.abc import Callable
+from tkinter import messagebox
+
+import customtkinter as ctk
+
+from wordy.playback import output_device_choices
+from wordy.settings import PAGES, SETTINGS, Setting, SettingsStore
+
+
+class SettingsWindow(ctk.CTkToplevel):
+    """Sidebar of pages plus auto-generated rows for the selected page's settings."""
+
+    def __init__(
+        self,
+        parent,
+        settings: SettingsStore,
+        on_close: Callable[[], None] | None = None,
+    ) -> None:
+        super().__init__(parent)
+        self._settings = settings
+        self._on_close = on_close
+        self._current_page: str | None = None
+        self._content: ctk.CTkFrame | None = None
+        self._nav_buttons: dict[str, ctk.CTkButton] = {}
+
+        self.title("Settings")
+        self.geometry("780x500")
+        self.minsize(640, 420)
+        self.transient(parent)
+        self.columnconfigure(0, weight=0, minsize=170)
+        self.columnconfigure(1, weight=1)
+        self.rowconfigure(0, weight=1)
+
+        self._header_font = ctk.CTkFont(family="Arial", size=20, weight="bold")
+        self._name_font = ctk.CTkFont(family="Arial", size=14, weight="bold")
+        self._description_font = ctk.CTkFont(family="Arial", size=12)
+        self._nav_font = ctk.CTkFont(family="Arial", size=14)
+
+        self._build_sidebar()
+        self._build_content()
+
+        self.bind("<Escape>", lambda _event: self.close())
+        self.protocol("WM_DELETE_WINDOW", self.close)
+
+        if PAGES:
+            self._show_page(PAGES[0].id)
+        self.lift()
+
+    def _build_sidebar(self) -> None:
+        sidebar = ctk.CTkFrame(self, corner_radius=0, fg_color=("gray90", "gray17"))
+        sidebar.grid(row=0, column=0, sticky="nsew")
+        sidebar.columnconfigure(0, weight=1)
+
+        heading = ctk.CTkLabel(sidebar, text="Settings", font=self._header_font, anchor="w")
+        heading.grid(row=0, column=0, sticky="ew", padx=16, pady=(16, 12))
+
+        for row, page in enumerate(PAGES, start=1):
+            button = ctk.CTkButton(
+                sidebar,
+                text=page.title,
+                font=self._nav_font,
+                anchor="w",
+                height=34,
+                corner_radius=6,
+                fg_color="transparent",
+                hover_color=("gray75", "gray25"),
+                text_color=("gray10", "gray90"),
+                command=lambda page_id=page.id: self._show_page(page_id),
+            )
+            button.grid(row=row, column=0, sticky="ew", padx=8, pady=3)
+            self._nav_buttons[page.id] = button
+
+    def _build_content(self) -> None:
+        self._body = ctk.CTkScrollableFrame(self, corner_radius=0, fg_color="transparent")
+        self._body.grid(row=0, column=1, sticky="nsew")
+        self._body.columnconfigure(0, weight=1)
+
+    def _show_page(self, page_id: str) -> None:
+        page = next((page for page in PAGES if page.id == page_id), None)
+        if page is None:
+            return
+        self._current_page = page_id
+        for pid, button in self._nav_buttons.items():
+            button.configure(fg_color=("gray75", "gray25") if pid == page_id else "transparent")
+
+        if self._content is not None:
+            self._content.destroy()
+        content = ctk.CTkFrame(self._body, fg_color="transparent")
+        content.grid(row=0, column=0, sticky="nsew")
+        content.columnconfigure(0, weight=1)
+        content.columnconfigure(1, weight=0, minsize=210)
+        self._content = content
+
+        heading = ctk.CTkLabel(content, text=page.title, font=self._header_font, anchor="w")
+        heading.grid(row=0, column=0, columnspan=2, sticky="ew", padx=24, pady=(20, 12))
+
+        page_settings = [setting for setting in SETTINGS if setting.page == page_id]
+        if not page_settings:
+            empty = ctk.CTkLabel(
+                content,
+                text="No settings on this page.",
+                font=self._description_font,
+                text_color=("gray40", "gray60"),
+                anchor="w",
+            )
+            empty.grid(row=1, column=0, columnspan=2, sticky="ew", padx=24, pady=8)
+        for row, setting in enumerate(page_settings, start=1):
+            self._build_setting_row(content, row, setting)
+
+    def _build_setting_row(self, parent, row: int, setting: Setting) -> None:
+        labels = ctk.CTkFrame(parent, fg_color="transparent")
+        labels.grid(row=row, column=0, sticky="ew", padx=(24, 16), pady=12)
+        labels.columnconfigure(0, weight=1)
+
+        name = ctk.CTkLabel(
+            labels,
+            text=setting.label,
+            font=self._name_font,
+            text_color=("gray10", "gray90"),
+            anchor="w",
+            justify="left",
+        )
+        name.grid(row=0, column=0, sticky="w")
+
+        description = ctk.CTkLabel(
+            labels,
+            text=setting.description,
+            font=self._description_font,
+            text_color=("gray40", "gray60"),
+            anchor="w",
+            justify="left",
+            wraplength=340,
+        )
+        description.grid(row=1, column=0, sticky="w", pady=(2, 0))
+
+        field = self._make_field(parent, setting)
+        field.grid(row=row, column=1, sticky="e", padx=(0, 24), pady=12)
+
+    def _make_field(self, parent, setting: Setting) -> ctk.CTkBaseClass:
+        if setting.kind == "choice":
+            options = [(choice.label, choice.value) for choice in setting.choices]
+            return self._make_choice_field(parent, setting, options)
+
+        if setting.kind == "output_device":
+            return self._make_choice_field(parent, setting, output_device_choices())
+
+        if setting.kind == "bool":
+            variable = tk.BooleanVar(master=self, value=self._settings.get(setting.key))
+            return ctk.CTkSwitch(
+                parent,
+                text="",
+                width=52,
+                variable=variable,
+                command=lambda s=setting, var=variable: self._change_setting(s, var.get()),
+            )
+
+        raise ValueError(f"Unsupported field kind {setting.kind!r} for setting {setting.key!r}")
+
+    def _make_choice_field(
+        self, parent, setting: Setting, options: list[tuple[str, str]]
+    ) -> ctk.CTkOptionMenu:
+        value_to_label = {value: label for label, value in options}
+        saved = self._settings.get(setting.key)
+        if saved not in value_to_label:
+            value_to_label[saved] = f"{saved} (unavailable)"
+        label_to_value = {label: value for value, label in value_to_label.items()}
+        variable = tk.StringVar(master=self, value=value_to_label[saved])
+        return ctk.CTkOptionMenu(
+            parent,
+            values=list(value_to_label.values()),
+            variable=variable,
+            width=180,
+            font=self._nav_font,
+            command=lambda label, s=setting, mapping=label_to_value: self._change_setting(
+                s, mapping[label]
+            ),
+        )
+
+    def _change_setting(self, setting: Setting, value) -> None:
+        try:
+            self._settings.set(setting.key, value)
+        except (OSError, ValueError) as exc:
+            messagebox.showerror("Could not save setting", str(exc), parent=self)
+            self._show_page(setting.page)  # rebuild fields from the stored value
+
+    def close(self) -> None:
+        callback = self._on_close
+        self._on_close = None
+        if callback is not None:
+            callback()
+        self.destroy()

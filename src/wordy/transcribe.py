@@ -16,7 +16,9 @@ CHUNK_S = 30
 STRIDE_S = 5
 
 
-def transcribe(sample, device, on_stage_status=None, on_progress=None) -> dict:
+def transcribe(
+    sample, device, on_stage_status=None, on_progress=None, batch_size: int = 8
+) -> dict:
     """on_progress(stage, fraction): stage in {"transcribe", "diarize"}, fraction in 0..1."""
 
     def stage(name, status):
@@ -31,7 +33,7 @@ def transcribe(sample, device, on_stage_status=None, on_progress=None) -> dict:
     duration = len(sample) / SAMPLE_RATE
 
     stage("transcribe", "active")
-    chunks = raw_transcribe(sample, device, progress("transcribe"))["chunks"]
+    chunks = raw_transcribe(sample, device, progress("transcribe"), batch_size=batch_size)["chunks"]
     _free_memory(device)
     stage("transcribe", "done")
 
@@ -71,7 +73,7 @@ def _report_chunk_progress(asr, n_samples: int, on_progress) -> None:
     asr.forward = forward  # instance attribute, so only this pipeline is affected
 
 
-def raw_transcribe(sample, device, on_progress=None) -> dict:
+def raw_transcribe(sample, device, on_progress=None, batch_size: int = 8) -> dict:
     processor = WhisperProcessor.from_pretrained(MODEL_DIR, local_files_only=True)
     model = WhisperForConditionalGeneration.from_pretrained(MODEL_DIR, local_files_only=True)
     model.eval()
@@ -83,7 +85,7 @@ def raw_transcribe(sample, device, on_progress=None) -> dict:
         feature_extractor=processor.feature_extractor,
         chunk_length_s=CHUNK_S,
         stride_length_s=STRIDE_S,
-        batch_size=8,
+        batch_size=batch_size,
         device=device,
     )
     if on_progress:
