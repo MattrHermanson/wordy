@@ -174,23 +174,28 @@ class App(tk.Tk):
         mod = "Command" if sys.platform == "darwin" else "Control"
         accel = "Cmd" if sys.platform == "darwin" else "Ctrl"
         menubar = tk.Menu(self)
+        if sys.platform == "darwin":
+            app_menu = tk.Menu(menubar, name="apple")
+            menubar.add_cascade(menu=app_menu)
+            self.createcommand("tk::mac::ShowPreferences", self.open_settings)
+
         file_menu = tk.Menu(menubar, tearoff=0)
         file_menu.add_command(label="Open File", accelerator=f"{accel}+O", command=self.on_open)
         file_menu.add_command(label="Export .txt", accelerator=f"{accel}+E", command=self.on_export)
+        if sys.platform != "darwin":
+            file_menu.add_separator()
+            label = "Settings..." if sys.platform == "win32" else "Preferences..."
+            file_menu.add_command(label=label, accelerator=f"{accel}+,", command=self.open_settings)
+
         file_menu.add_separator()
         file_menu.add_command(label="Quit", accelerator=f"{accel}+Q", command=self.on_quit)
         menubar.add_cascade(label="File", menu=file_menu)
-
-        settings_menu = tk.Menu(menubar, tearoff=0)
-        settings_menu.add_command(
-            label="Settings...", accelerator=f"{accel}+,", command=self.open_settings
-        )
-        menubar.add_cascade(label="Settings", menu=settings_menu)
         self.config(menu=menubar)
         self.bind(f"<{mod}-o>", lambda _event: self.on_open())
         self.bind(f"<{mod}-e>", lambda _event: self.on_export())
         self.bind(f"<{mod}-q>", lambda _event: self.on_quit())
-        self.bind(f"<{mod}-comma>", lambda _event: self.open_settings())
+        if sys.platform != "darwin":
+            self.bind_all("<Control-comma>", lambda _event: self.open_settings())
 
     def on_open(self) -> None:
         if self.busy:
