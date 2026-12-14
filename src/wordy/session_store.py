@@ -11,7 +11,6 @@ import os
 import tempfile
 import time
 from pathlib import Path
-from typing import Optional
 
 import platformdirs
 
@@ -32,9 +31,9 @@ class SessionStore:
         self._store_dir = self._get_store_directory()
         self._session_path = self._get_session_path()
         self._is_dirty = False
-        self._last_save_time: Optional[float] = None
+        self._last_save_time: float | None = None
         self._debounce_delay = 1.0  # seconds
-        self._save_callback: Optional[callable] = None
+        self._save_callback: callable | None = None
 
     def _get_store_directory(self) -> Path:
         """Return the platform user data directory for Wordy sessions."""

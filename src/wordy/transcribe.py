@@ -17,28 +17,33 @@ from transformers.utils import logging as hf_logging
 from wordy.config import DIARIZATION_DIR, MODEL_DIR, SAMPLE_RATE
 
 hf_logging.set_verbosity_error()
-hf_logging.disable_progress_bar()
+# hf_logging.disable_progress_bar()
+
+CHUNK_S = 30
+STRIDE_S = 5
 
 
-def transcribe(sample: np.ndarray, device: torch.device, on_stage_status=None) -> dict:
-    """Return {"bubbles", "speakers", "duration"}.
+def transcribe(sample, device, on_stage_status=None, on_progress=None) -> dict:
+    """on_progress(stage, fraction): stage in {"transcribe", "diarize"}, fraction in 0..1."""
 
-    on_stage_status(stage, status): stage in {"transcribe", "diarize"}, status in {"active", "done"}.
-    """
-
-    def stage(name: str, status: str) -> None:
+    def stage(name, status):
         if on_stage_status:
             on_stage_status(name, status)
+
+    def progress(name):
+        if on_progress is None:
+            return None
+        return lambda f: on_progress(name, min(max(f, 0.0), 1.0))
 
     duration = len(sample) / SAMPLE_RATE
 
     stage("transcribe", "active")
-    chunks = raw_transcribe(sample, device)["chunks"]
+    chunks = raw_transcribe(sample, device, progress("transcribe"))["chunks"]
     _free_memory(device)
     stage("transcribe", "done")
 
     stage("diarize", "active")
-    turns = diarize(sample, device)
+    turns = diarize(sample, device, progress("diarize"))
     stage("diarize", "done")
 
     words = label_words(chunks, turns, duration)
@@ -46,8 +51,34 @@ def transcribe(sample: np.ndarray, device: torch.device, on_stage_status=None) -
     return {"bubbles": bubbles, "speakers": default_speaker_names(bubbles), "duration": duration}
 
 
-def raw_transcribe(sample: np.ndarray, device: torch.device) -> dict:
-    """Whisper with word-level timestamps. Returns the pipeline result ({"chunks": [...]})."""
+def _count_chunks(n_samples: int, chunk: int, stride: int) -> int:
+    """Mirror the pipeline's chunk_iter so we know the total up front."""
+    step = chunk - 2 * stride
+    count = 0
+    for start in range(0, n_samples, step):
+        if min(chunk, n_samples - start) > stride:
+            count += 1
+        if start + chunk >= n_samples:
+            break
+    return max(count, 1)
+
+
+def _report_chunk_progress(asr, n_samples: int, on_progress) -> None:
+    total = _count_chunks(n_samples, CHUNK_S * SAMPLE_RATE, STRIDE_S * SAMPLE_RATE)
+    done = 0
+    original_forward = asr.forward
+
+    def forward(model_inputs, **kwargs):
+        nonlocal done
+        out = original_forward(model_inputs, **kwargs)
+        done += model_inputs["input_features"].shape[0]  # batch size
+        on_progress(done / total)
+        return out
+
+    asr.forward = forward  # instance attribute, so only this pipeline is affected
+
+
+def raw_transcribe(sample, device, on_progress=None) -> dict:
     processor = WhisperProcessor.from_pretrained(MODEL_DIR, local_files_only=True)
     model = WhisperForConditionalGeneration.from_pretrained(MODEL_DIR, local_files_only=True)
     model.eval()
@@ -57,11 +88,15 @@ def raw_transcribe(sample: np.ndarray, device: torch.device) -> dict:
         model=model,
         tokenizer=processor.tokenizer,
         feature_extractor=processor.feature_extractor,
-        chunk_length_s=30,
-        stride_length_s=5,
+        chunk_length_s=CHUNK_S,
+        stride_length_s=STRIDE_S,
         batch_size=8,
         device=device,
     )
+    if on_progress:
+        on_progress(0.0)
+        _report_chunk_progress(asr, len(sample), on_progress)
+
     return asr(
         {"raw": sample, "sampling_rate": SAMPLE_RATE},
         generate_kwargs={"language": "en", "task": "transcribe"},
@@ -77,13 +112,23 @@ def _free_memory(device: torch.device) -> None:
         torch.mps.empty_cache()
 
 
-def diarize(sample: np.ndarray, device: torch.device) -> list[tuple[float, float, str]]:
-    """Return speaker turns as (start, end, speaker)."""
+def diarize(sample, device, on_progress=None):
     diarizer = Pipeline.from_pretrained(str(DIARIZATION_DIR))
     diarizer.to(device)
-    waveform = torch.from_numpy(sample).unsqueeze(0)  # (channels, time)
-    output = diarizer({"waveform": waveform, "sample_rate": SAMPLE_RATE})
-    annotation = output.exclusive_speaker_diarization  # one speaker at a time
+    waveform = torch.from_numpy(sample).unsqueeze(0)
+
+    # Rough share of the total time each step takes; tune to taste.
+    weights = {"segmentation": (0.0, 0.4), "embeddings": (0.4, 0.95)}
+
+    def hook(step_name, step_artifact, file=None, total=None, completed=None):
+        if on_progress is None or step_name not in weights:
+            return
+        lo, hi = weights[step_name]
+        frac = 1.0 if not total else completed / total
+        on_progress(lo + (hi - lo) * frac)
+
+    output = diarizer({"waveform": waveform, "sample_rate": SAMPLE_RATE}, hook=hook)
+    annotation = output.exclusive_speaker_diarization
     return [(t.start, t.end, spk) for t, _, spk in annotation.itertracks(yield_label=True)]
 
 

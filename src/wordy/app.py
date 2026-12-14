@@ -6,13 +6,15 @@ read from PlaybackManager and mirrored into the Scrubber.
 """
 
 # ------------------------ TODO List ------------------------------
+# 1. (done) Progress bar is connected
 # 2. Chat bubbles not on left or right
 # 3. Clicking on speaker names is clunky and shouldn't play audio
-# 4. Progress bar is not connected
-# 5. Clean code of comments and BS
-# 6. Scrubber bar ui is ugly
-# 7. UI style needs reword
-# 8. BUG: can't seek when paused
+# 4. Clean code of comments and BS
+# 5. Scrubber bar ui is ugly
+# 6. UI style needs reword
+# 7. BUG: can't seek when paused
+# 8. What is progress time for, pretty useless rn.
+# 9. Better progress bar interpolation
 
 import os
 import queue
@@ -48,6 +50,25 @@ ETA_DONE_THRESHOLD = 98  # Show "done" at >= 98% progress
 # Stage count for indicator
 TOTAL_STAGES = 3  # decode, transcribe, diarize (ready not counted)
 
+# Share of overall progress each stage represents (sums to 1.0). Tune from a real run.
+STAGE_WEIGHTS = {"decode": 0.05, "transcribe": 0.65, "diarize": 0.30}
+
+FONT_BUTTON: ctk.CTkFont
+FONT_STATUS: ctk.CTkFont
+FONT_BODY: ctk.CTkFont
+FONT_SPEAKER: ctk.CTkFont
+
+
+def init_fonts() -> None:
+    # TODO: load bundled custom fonts here in the future.
+    family = "Arial"
+
+    global FONT_BUTTON, FONT_STATUS, FONT_BODY, FONT_SPEAKER
+    FONT_BUTTON = ctk.CTkFont(family=family, size=18)
+    FONT_STATUS = ctk.CTkFont(family=family, size=13)
+    FONT_BODY = ctk.CTkFont(family=family, size=16)
+    FONT_SPEAKER = ctk.CTkFont(family=family, size=12, weight="bold")
+
 
 def fmt(seconds: float) -> str:
     m, s = divmod(int(seconds), 60)
@@ -63,6 +84,7 @@ class App(tk.Tk):
 
     def __init__(self, force_cpu: bool = False) -> None:
         super().__init__()
+        init_fonts()
         self.title("Wordy")
         self.geometry("800x600")
         self.minsize(640, 420)
@@ -76,6 +98,7 @@ class App(tk.Tk):
         self._poll_job: str | None = None
         self._tick_job: str | None = None
         self._stage_status = {stage: "queued" for stage in STAGES}
+        self._stage_fraction: dict[str, float] = {}  # 0..1 within the active stage
         self._last_export_dir: str | None = None
         self._time_start: float | None = None
 
@@ -165,6 +188,7 @@ class App(tk.Tk):
             return
 
         self._stage_status = {stage: "queued" for stage in STAGES}
+        self._stage_fraction = {}
         if has_saved_session:
             self._stage_status.update(transcribe="done", diarize="done")
 
@@ -209,6 +233,9 @@ class App(tk.Tk):
                         on_stage_status=lambda stage, status: event_queue.put(
                             ("stage", stage, status)
                         ),
+                        on_progress=lambda stage, fraction: event_queue.put(
+                            ("progress", stage, fraction)
+                        ),
                     )
 
                 event_queue.put(("done", audio, result))
@@ -240,6 +267,10 @@ class App(tk.Tk):
                     progress=self._stage_progress(),
                     step=stage,
                 )
+            elif kind == "progress":
+                stage, fraction = message[1], message[2]
+                self._stage_fraction[stage] = fraction
+                self.main_screen.status.update_status(progress=self._stage_progress())
             elif kind == "done":
                 self._finish(message[1], message[2])
                 return
@@ -251,12 +282,15 @@ class App(tk.Tk):
             self._schedule_poll()
 
     def _stage_progress(self) -> int:
-        """Return a coarse progress estimate from the decode/transcribe/diarize stages."""
-        stages = ("decode", "transcribe", "diarize")
-        completed = sum(self._stage_status.get(stage) == "done" for stage in stages)
-        active = any(self._stage_status.get(stage) == "active" for stage in stages)
-        fraction = completed + (0.35 if active else 0.0)
-        return max(0, min(100, round(100 * fraction / len(stages))))
+        """Overall 0-100 progress: finished stages plus the active stage's fraction."""
+        total = 0.0
+        for stage, weight in STAGE_WEIGHTS.items():
+            status = self._stage_status.get(stage)
+            if status == "done":
+                total += weight
+            elif status == "active":
+                total += weight * self._stage_fraction.get(stage, 0.0)
+        return max(0, min(100, round(100 * total)))
 
     def _finish(self, audio, result) -> None:
         """Create the audio player and bind the completed session to the UI."""
@@ -433,7 +467,7 @@ class NoFileScreen(tk.Frame):
             self,
             text="Open File",
             command=open_callback,
-            font=("Arial", 16),
+            font=FONT_BUTTON,
             padx=40,
             pady=20,
         )
@@ -520,7 +554,6 @@ class StatusBar(ctk.CTkFrame):
 
     def __init__(self, parent):
         super().__init__(parent, corner_radius=0)
-        self._font = ctk.CTkFont(size=13)  # also used to measure text for truncation
         self._reset_state()
         self._create_widgets()
         self._refresh()
@@ -542,7 +575,7 @@ class StatusBar(ctk.CTkFrame):
     def _create_widgets(self) -> None:
         # Left: file path
         self._file_label = ctk.CTkLabel(
-            self, text="", width=self.FILE_COL_WIDTH, anchor="w", font=self._font
+            self, text="", width=self.FILE_COL_WIDTH, anchor="w", font=FONT_STATUS
         )
         self._file_label.grid(row=0, column=0, sticky="w", padx=(12, 8), pady=6)
 
@@ -555,11 +588,11 @@ class StatusBar(ctk.CTkFrame):
         )
         self._bar.grid(row=0, column=0, sticky="ew")
         self._percent_label = ctk.CTkLabel(
-            middle, text="", width=self.PERCENT_WIDTH, anchor="e", font=self._font
+            middle, text="", width=self.PERCENT_WIDTH, anchor="e", font=FONT_STATUS
         )
         self._percent_label.grid(row=0, column=1, padx=(8, 0))
         self._eta_label = ctk.CTkLabel(
-            middle, text="", width=self.ETA_WIDTH, anchor="w", font=self._font
+            middle, text="", width=self.ETA_WIDTH, anchor="w", font=FONT_STATUS
         )
         self._eta_label.grid(row=0, column=2, padx=(4, 0))
 
@@ -567,11 +600,11 @@ class StatusBar(ctk.CTkFrame):
         right = ctk.CTkFrame(self, fg_color="transparent")
         right.grid(row=0, column=2, sticky="e", padx=(8, 12), pady=6)
         self._step_label = ctk.CTkLabel(
-            right, text="", width=self.STEP_COL_WIDTH, anchor="e", font=self._font
+            right, text="", width=self.STEP_COL_WIDTH, anchor="e", font=FONT_STATUS
         )
         self._step_label.grid(row=0, column=0)
         self._stage_label = ctk.CTkLabel(
-            right, text="", width=self.STAGE_COL_WIDTH, anchor="w", font=self._font
+            right, text="", width=self.STAGE_COL_WIDTH, anchor="w", font=FONT_STATUS
         )
         self._stage_label.grid(row=0, column=1, padx=(4, 0))
         self._default_text_color = self._step_label.cget("text_color")
@@ -690,23 +723,23 @@ class StatusBar(ctk.CTkFrame):
         if not path:
             return ""
         max_px = self.FILE_COL_WIDTH - self.TEXT_PAD
-        if self._font.measure(path) <= max_px:
+        if FONT_STATUS.measure(path) <= max_px:
             return path
         stem, ext = os.path.splitext(path)
         for keep in range(len(stem) - 1, -1, -1):  # how many stem chars to keep
             head = (keep + 1) // 2
             tail = keep - head
             candidate = stem[:head] + "..." + (stem[-tail:] if tail else "") + ext
-            if self._font.measure(candidate) <= max_px:
+            if FONT_STATUS.measure(candidate) <= max_px:
                 return candidate
         return "..." + ext
 
     def _truncate_end(self, text: str, max_px: int) -> str:
-        if self._font.measure(text) <= max_px:
+        if FONT_STATUS.measure(text) <= max_px:
             return text
         for n in range(len(text) - 1, -1, -1):
             candidate = text[:n].rstrip() + "..."
-            if self._font.measure(candidate) <= max_px:
+            if FONT_STATUS.measure(candidate) <= max_px:
                 return candidate
         return "..."
 
@@ -780,7 +813,6 @@ class Bubble(ctk.CTkFrame):
 
     """
 
-    BODY_FONT_SIZE = 14  # logical px; scaled for the display below
     BODY_FG = ("gray10", "gray90")  # (light mode, dark mode)
     BODY_BG = ("white", "gray20")
 
@@ -793,11 +825,10 @@ class Bubble(ctk.CTkFrame):
         self.entry: ctk.CTkEntry | None = None  # set while one of our bubbles is being edited
         self._segments: list[tk.Widget] = []  # widgets currently inside text_container
         self._text_sig: tuple | None = None  # texts last rendered; None forces a rebuild
-        self._font = ctk.CTkFont(size=self.BODY_FONT_SIZE)  # used by the CTkEntry in edit mode
         # tk.Text does no DPI scaling of its own, so scale its font to match the CTk widgets.
         scale = ctk.ScalingTracker.get_widget_scaling(self)
         self._text_font = tkfont.Font(
-            family=self._font.cget("family"), size=-round(self.BODY_FONT_SIZE * scale)
+            family=FONT_BODY.cget("family"), size=-round(FONT_BODY.cget("size") * scale)
         )
 
         self.columnconfigure(0, weight=1)
@@ -806,7 +837,7 @@ class Bubble(ctk.CTkFrame):
             text="",
             anchor="w",
             text_color=accent,
-            font=ctk.CTkFont(size=12, weight="bold"),
+            font=FONT_SPEAKER,
         )
         self.speaker_label.grid(row=0, column=0, sticky="ew", padx=12, pady=(8, 0))
         self.speaker_label.bind("<Button-1>", lambda e: chat.play_group(self.indices))
@@ -999,7 +1030,7 @@ class Bubble(ctk.CTkFrame):
             self._segments.append(seg)
             row += 1
 
-        entry = ctk.CTkEntry(self.text_container, font=self._font)
+        entry = ctk.CTkEntry(self.text_container, font=FONT_BODY)
         entry.insert(0, text)
         entry.grid(row=row, column=0, sticky="ew", pady=1)
         self._segments.append(entry)
