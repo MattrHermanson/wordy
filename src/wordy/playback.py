@@ -32,6 +32,10 @@ class PlaybackManager:
         sd.stop()
         self._playing = False
 
+    def seek(self, position: float) -> None:
+        """Move the paused playhead without starting audio."""
+        self._start = max(0.0, min(position, self.duration))
+
     def position(self) -> float:
         if not self._playing:
             return self._start

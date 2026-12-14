@@ -1,14 +1,12 @@
 """Tk main thread owns widgets and session state; a worker thread decodes/transcribes and reports via a queue. Playback position is read from PlaybackManager into the Scrubber."""
 
 # ------------------------ TODO List ------------------------------
-# 1. Chat bubbles not on left or right
 # 2. Clicking on speaker names is clunky and shouldn't play audio
 # 3. Scrubber bar ui is ugly
 # 4. UI style needs reword
 # 5. BUG: can't seek when paused
 # 6. What is progress time for, pretty useless rn.
 # 7. Better progress bar interpolation
-# 8. BUG: speaker bubbles don't reorganize when named the same
 
 import os
 import queue
@@ -348,10 +346,14 @@ class App(tk.Tk):
         self.main_screen.scrubber.update_position(0.0)
 
     def on_scrubber_seek(self, seconds: float) -> None:
-        """Commit a seek only if already playing (called once on drag release); when paused the
-        Scrubber just remembers the position for on_play()."""
-        if self.playback is not None and self.playback.is_playing:
+        """Restart audio at the selected position if playing; otherwise move the paused playhead
+        without starting playback."""
+        if self.playback is None:
+            return
+        if self.playback.is_playing:
             self.playback.play(seconds)
+        else:
+            self.playback.seek(seconds)
 
     def on_chat_playback(self, start: float) -> None:
         self.main_screen.scrubber.update_position(start)
@@ -733,22 +735,13 @@ class Bubble(ctk.CTkFrame):
     BODY_FG = ("gray10", "gray90")  # (light mode, dark mode)
     BODY_BG = ("white", "gray20")
 
-    def __init__(
-        self,
-        parent,
-        chat: ChatView,
-        indices: list[int],
-        speaker_id: str,
-        speaker_name: str,
-        accent: str,
-    ):
+    def __init__(self, parent, chat: ChatView, indices: list[int], speaker_name: str, accent: str):
         super().__init__(parent, corner_radius=10, fg_color=self.BODY_BG)
         self.chat = chat
         self.indices = list(indices)
-        self.speaker_id = speaker_id
         self.speaker_name = speaker_name
         # Lets ChatView reuse unchanged widgets, including when a bubble changes lane.
-        self.key = (tuple(self.indices), self.speaker_id, self.speaker_name)
+        self.key = (tuple(self.indices), self.speaker_name, accent)
         self.entry: ctk.CTkEntry | None = None  # set while one of our bubbles is being edited
         self._segments: list[tk.Widget] = []  # widgets currently inside text_container
         self._text_sig: tuple | None = None  # texts last rendered; None forces a rebuild
@@ -1038,42 +1031,53 @@ class ChatView(tk.Frame):
         self.playback = None
 
     def render_bubbles(self, bubbles: list[dict], speakers: dict[str, str]) -> None:
-        """Render contiguous same-speaker bubbles as one Bubble in the speaker's lane, reusing
-        unchanged widgets and committing any edit first. The first speaker is on the left; the
-        rest are on the right."""
+        """Render contiguous same-name bubbles as one Bubble in that name's lane, reusing
+        unchanged widgets and committing any edit first. The first name is on the left; the rest
+        are on the right."""
         self._commit_active()
         self._bubble_data = bubbles
         self._speakers = speakers
 
-        groups: list[tuple[str, str, list[int]]] = []  # speaker id, display name, indices
+        groups: list[tuple[str, list[int]]] = []  # display name, indices
         for i, b in enumerate(bubbles):
             sid = b.get("speaker", "")
             name = speakers.get(sid, sid)
-            if groups and groups[-1][0] == sid:
-                groups[-1][2].append(i)
+            if groups and groups[-1][0] == name:
+                groups[-1][1].append(i)
             else:
-                groups.append((sid, name, [i]))
+                groups.append((name, [i]))
 
-        left_sid = bubbles[0].get("speaker", "") if bubbles else None
+        # Color each display name by the earliest speaker ID that currently has that name, so
+        # speakers sharing a name share a color and unrelated speakers keep theirs.
         speaker_ids = list(speakers)
+        for b in bubbles:
+            sid = b.get("speaker", "")
+            if sid not in speaker_ids:
+                speaker_ids.append(sid)
+        name_color: dict[str, int] = {}
+        for i, sid in enumerate(speaker_ids):
+            name = speakers.get(sid, sid)
+            if name not in name_color:
+                name_color[name] = i
+
+        if bubbles:
+            first_sid = bubbles[0].get("speaker", "")
+            left_name = speakers.get(first_sid, first_sid)
+        else:
+            left_name = None
+
         old = {w.key: w for w in self._bubbles}
         self._bubbles = []
         self._bubble_for = {}
-        for row, (sid, name, indices) in enumerate(groups):
-            widget = old.pop((tuple(indices), sid, name), None)
+        for row, (name, indices) in enumerate(groups):
+            color_i = name_color.get(name, len(speaker_ids))
+            accent = SPEAKER_COLORS[color_i % len(SPEAKER_COLORS)]
+            widget = old.pop((tuple(indices), name, accent), None)
             if widget is None:
-                color_i = speaker_ids.index(sid) if sid in speaker_ids else len(speaker_ids)
-                widget = Bubble(
-                    self._chat,
-                    self,
-                    indices,
-                    sid,
-                    name,
-                    SPEAKER_COLORS[color_i % len(SPEAKER_COLORS)],
-                )
+                widget = Bubble(self._chat, self, indices, name, accent)
             else:
                 widget.refresh()
-            left = sid == left_sid
+            left = name == left_name
             widget.grid(
                 row=row,
                 column=0 if left else 1,
@@ -1321,8 +1325,8 @@ class ChatView(tk.Frame):
 
 
 class Scrubber(tk.Frame):
-    """Playback controls driven by PlaybackManager. Seek callback fires only on drag release while
-    playing; when paused, dragging just picks the next start position."""
+    """Playback controls driven by PlaybackManager. Seek callback fires once on drag release,
+    whether playing or paused."""
 
     SCRUBBER_HEIGHT = 36
     BUTTON_WIDTH = 38
@@ -1353,7 +1357,6 @@ class Scrubber(tk.Frame):
 
         self._is_playing = False
         self._dragging = False
-        self._was_playing_before_drag = False
         self._total_duration: float | None = None
         self._current_position = 0.0
 
@@ -1442,7 +1445,6 @@ class Scrubber(tk.Frame):
         if seconds is None:
             return
         self._dragging = True
-        self._was_playing_before_drag = self._is_playing
         self._on_seek(seconds, notify=False)
 
     def _on_mouse_drag(self, event) -> None:
@@ -1459,11 +1461,9 @@ class Scrubber(tk.Frame):
         self._current_position = self._clamp_position(self._current_position)
         self._refresh()
 
-        # While audio is playing, commit the final seek once, after the drag. While paused,
-        # leave the selected position here; App.on_play() will use it when playback resumes.
-        if self._was_playing_before_drag and self._is_playing:
-            self._notify_seek()
-        self._was_playing_before_drag = False
+        # Commit the final position once, after the drag. App decides whether to restart audio
+        # or just move the paused playhead.
+        self._notify_seek()
 
     def _on_play_pause_click(self) -> None:
         if self._is_playing:
@@ -1542,7 +1542,6 @@ class Scrubber(tk.Frame):
 
     def reset(self) -> None:
         self._dragging = False
-        self._was_playing_before_drag = False
         self.set_playing(False)
         self._total_duration = None
         self._current_position = 0.0
