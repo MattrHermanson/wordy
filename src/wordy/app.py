@@ -8,6 +8,7 @@
 # 5. Editing speaker ui should be inplace and not open a modal
 # 6. Menu bar settings and settings page.
 # 7. Ability to rerun transcription
+# 8. Clicking on a chat bubble word to edit should put the cursor at the end of the word
 
 import os
 import queue
@@ -18,7 +19,7 @@ import time
 import tkinter as tk
 import tkinter.font as tkfont
 import traceback
-from tkinter import filedialog, messagebox, simpledialog
+from tkinter import filedialog, messagebox
 
 import customtkinter as ctk
 
@@ -744,6 +745,7 @@ class Bubble(ctk.CTkFrame):
         # Lets ChatView reuse unchanged widgets, including when a bubble changes lane.
         self.key = (tuple(self.indices), self.speaker_name, accent)
         self.entry: ctk.CTkEntry | None = None  # set while one of our bubbles is being edited
+        self.speaker_entry: ctk.CTkEntry | None = None  # set while the speaker name is edited
         self._segments: list[tk.Widget] = []  # widgets currently inside text_container
         self._text_sig: tuple | None = None  # texts last rendered; None forces a rebuild
         # tk.Text does no DPI scaling of its own, so scale its font to match the CTk widgets.
@@ -762,13 +764,50 @@ class Bubble(ctk.CTkFrame):
         )
         self.speaker_label.grid(row=0, column=0, sticky="ew", padx=12, pady=(8, 0))
         for seq in ("<Button-1>", *RIGHT_CLICK_EVENTS):
-            self.speaker_label.bind(seq, lambda e: chat.rename_speaker_of(self.indices))
+            self.speaker_label.bind(seq, self._on_speaker_click)
 
         self.text_container = ctk.CTkFrame(self, fg_color="transparent", corner_radius=0)
         self.text_container.grid(row=1, column=0, sticky="ew", padx=12, pady=(2, 10))
         self.text_container.columnconfigure(0, weight=1)
 
         self.refresh()
+
+    def _on_speaker_click(self, _event=None) -> str:
+        self.chat.enter_speaker_edit(self.indices)
+        return "break"  # keep the window-wide click handler from committing this new edit
+
+    def enter_speaker_edit(self) -> None:
+        """Replace the speaker label with an entry in the same header cell."""
+        if self.speaker_entry is not None:
+            self.speaker_entry.focus_set()
+            return
+        accent = self.speaker_label.cget("text_color")
+        self.speaker_label.grid_remove()
+        entry = ctk.CTkEntry(
+            self,
+            font=FONT_SPEAKER,
+            text_color=accent,
+            fg_color=self.BODY_BG,
+            border_color=accent,
+            border_width=1,
+            corner_radius=4,
+        )
+        entry.insert(0, self.speaker_name)
+        entry.grid(row=0, column=0, sticky="ew", padx=12, pady=(8, 0))
+        entry.bind("<Return>", lambda e: self.chat.request_speaker_commit())
+        entry.bind("<Escape>", lambda e: self.chat.request_speaker_cancel())
+        entry.bind("<FocusOut>", lambda e: self.chat.request_speaker_commit())
+        self.speaker_entry = entry
+        entry.focus_set()
+        entry.select_range(0, "end")
+        entry.icursor("end")
+
+    def leave_speaker_edit(self) -> None:
+        """Remove the inline entry and restore the speaker label."""
+        if self.speaker_entry is not None:
+            self.speaker_entry.destroy()
+            self.speaker_entry = None
+        self.speaker_label.grid()
 
     def refresh(self) -> None:
         first = self.chat.get_bubble(self.indices[0])
@@ -976,6 +1015,7 @@ class ChatView(tk.Frame):
         self._bubbles: list[Bubble] = []  # Bubble widgets, top to bottom
         self._bubble_for: dict[int, Bubble] = {}  # transcript bubble index -> widget showing it
         self._edit_mode_index: int | None = None  # transcript bubble being edited
+        self._speaker_edit_widget: Bubble | None = None  # bubble whose speaker is being renamed
         self._wheel_accum = 0.0
 
         self._canvas = tk.Canvas(
@@ -1105,19 +1145,49 @@ class ChatView(tk.Frame):
     def update_speaker_name(self, pyannote_id: str, new_name: str) -> None:
         self._rename_speakers([pyannote_id], new_name)
 
-    def rename_speaker_of(self, indices: list[int]) -> None:
-        """Ask for a new name for the speaker(s) shown in a Bubble, then rename."""
+    def enter_speaker_edit(self, indices: list[int]) -> None:
+        """Edit the speaker name shown in a Bubble in place; commit any active edit first."""
+        self._commit_active()
+        widget = self._bubble_for.get(indices[0]) if indices else None
+        if widget is None:
+            return
+        self._speaker_edit_widget = widget
+        widget.enter_speaker_edit()
+
+    def request_speaker_commit(self) -> None:
+        """Entry event (Return/FocusOut): commit after this handler returns."""
+        if self._speaker_edit_widget is not None:
+            self.after_idle(self._commit_speaker_edit)
+
+    def request_speaker_cancel(self) -> None:
+        """Entry event (Escape): cancel after this handler returns."""
+        if self._speaker_edit_widget is not None:
+            self.after_idle(self.cancel_speaker_edit)
+
+    def _commit_speaker_edit(self) -> None:
+        widget = self._speaker_edit_widget
+        if widget is None:
+            return
+        new_name = widget.speaker_entry.get().strip() if widget.speaker_entry is not None else ""
+        current = widget.speaker_name
+        self._speaker_edit_widget = None
+        widget.leave_speaker_edit()
+        if not new_name or new_name == current:
+            return
+
         ids: list[str] = []
-        for i in indices:
+        for i in widget.indices:
             sid = self.get_bubble(i).get("speaker", "")
             if sid not in ids:
                 ids.append(sid)
-        current = self._speakers.get(ids[0], ids[0])
-        new = simpledialog.askstring(
-            "Rename speaker", "Speaker name:", initialvalue=current, parent=self
-        )
-        if new is not None and new.strip() and new.strip() != current:
-            self._rename_speakers(ids, new.strip())
+        self._rename_speakers(ids, new_name)
+
+    def cancel_speaker_edit(self) -> None:
+        widget = self._speaker_edit_widget
+        if widget is None:
+            return
+        self._speaker_edit_widget = None
+        widget.leave_speaker_edit()
 
     def _rename_speakers(self, ids: list[str], new_name: str) -> None:
         if self.session is None:
@@ -1171,6 +1241,8 @@ class ChatView(tk.Frame):
     def enter_edit_mode(self, index: int, word_index: int) -> None:
         """Replace the text of bubble `index` with an entry, cursor at the clicked word. Any other
         edit in progress is committed first."""
+        if self._speaker_edit_widget is not None:
+            self._commit_speaker_edit()
         if self._edit_mode_index is not None and self._edit_mode_index != index:
             self._commit_active()
         widget = self._bubble_for.get(index)
@@ -1218,15 +1290,18 @@ class ChatView(tk.Frame):
             widget.focus_text()
 
     def _commit_active(self) -> None:
-        """Commit whatever edit is in progress (no-op if none)."""
+        """Commit whatever text or speaker edit is in progress (no-op if none)."""
         index = self._edit_mode_index
-        if index is None:
-            return
-        widget = self._bubble_for.get(index)
-        text = widget.entry.get() if widget is not None and widget.entry is not None else None
-        if text is None:
-            text = self.bubble_text(index)
-        self.commit_edit(index, text)
+        if index is not None:
+            widget = self._bubble_for.get(index)
+            text = (
+                widget.entry.get() if widget is not None and widget.entry is not None else None
+            )
+            if text is None:
+                text = self.bubble_text(index)
+            self.commit_edit(index, text)
+        if self._speaker_edit_widget is not None:
+            self._commit_speaker_edit()
 
     def on_bubble_edit(self, index: int, new_text: str) -> None:
         new_text = new_text.strip()
@@ -1241,14 +1316,14 @@ class ChatView(tk.Frame):
 
     def _on_global_click(self, event) -> None:
         """A click anywhere except in the active entry commits the edit."""
-        if self._edit_mode_index is None:
-            return
-        widget = self._bubble_for.get(self._edit_mode_index)
-        if (
-            widget is not None
-            and widget.entry is not None
-            and str(event.widget).startswith(str(widget.entry))
-        ):
+        entry = None
+        if self._edit_mode_index is not None:
+            widget = self._bubble_for.get(self._edit_mode_index)
+            if widget is not None:
+                entry = widget.entry
+        if entry is None and self._speaker_edit_widget is not None:
+            entry = self._speaker_edit_widget.speaker_entry
+        if entry is None or str(event.widget).startswith(str(entry)):
             return
         self.after_idle(self._commit_active)
 
