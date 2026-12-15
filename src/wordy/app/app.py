@@ -9,6 +9,7 @@
 # 6. UI freeze when combining large amount of bubbles (e.i. 2 -> 1 speaker)
 # 7. No undo for combining speakers
 # 8. No undo for text edit
+# 9. Scrubber position and chat bubbles should be tied together unless overridden
 
 import os
 import queue
@@ -23,28 +24,19 @@ from tkinter import filedialog, messagebox
 
 import customtkinter as ctk
 
+from wordy.app.help_tips import TipManager
+from wordy.app.settings_window import SettingsWindow
+from wordy.app.theme import resolve, speaker_color, theme
+from wordy.app.tooltip import HoverTooltip
 from wordy.audio_io import load_audio
 from wordy.config import ICON_SIZE, SAMPLE_RATE, pick_device
 from wordy.export import ExportManager
-from wordy.help_tips import TipManager
 from wordy.playback import PlaybackManager
 from wordy.session import SessionManager
 from wordy.settings import SettingsStore
-from wordy.settings_window import SettingsWindow
-from wordy.theme import resolve, speaker_color, theme
-from wordy.tooltip import HoverTooltip
-from wordy.utils import load_icon
+from wordy.utils import fmt, load_icon
 
 STAGES = ["decode", "transcribe", "diarize", "ready"]
-
-QUEUE_PROGRESS = "progress"
-QUEUE_ERROR = "error"
-QUEUE_COMPLETE = "complete"
-
-ETA_CALC_THRESHOLD = 2.5  # Don't calculate ETA until >= 2.5% progress
-ETA_DONE_THRESHOLD = 98  # Show "done" at >= 98% progress
-
-TOTAL_STAGES = 3  # decode, transcribe, diarize (ready not counted)
 
 # Share of overall progress each stage represents (sums to 1.0). Tune from a real run.
 STAGE_WEIGHTS = {"decode": 0.05, "transcribe": 0.65, "diarize": 0.30}
@@ -71,11 +63,6 @@ def init_fonts(text_size: str = "medium") -> None:
     FONT_STATUS = ctk.CTkFont(family=family, size=sizes["status"])
     FONT_BODY = ctk.CTkFont(family=family, size=sizes["body"])
     FONT_SPEAKER = ctk.CTkFont(family=family, size=sizes["speaker"], weight="bold")
-
-
-def fmt(seconds: float) -> str:
-    m, s = divmod(int(seconds), 60)
-    return f"{m:02d}:{s:02d}"
 
 
 class App(tk.Tk):
@@ -185,12 +172,6 @@ class App(tk.Tk):
         self.main_screen.grid_remove()
         self.no_file_screen.grid()
         self.current = "nofile"
-
-    def toggle_screen(self) -> None:
-        if self.session is None:
-            self._show_no_file_screen()
-        else:
-            self._show_main_screen()
 
     def _build_menu(self) -> None:
         mod = "Command" if sys.platform == "darwin" else "Control"
@@ -676,14 +657,7 @@ class StatusBar(ctk.CTkFrame):
     ERROR_COLOR = theme("primary")
     TRACK_COLOR = theme("background")  # (light mode, dark mode)
 
-    _STAGE_INDEX = {
-        "decode": 0,
-        "decoding": 0,
-        "transcribe": 1,
-        "transcribing": 1,
-        "diarize": 2,
-        "diarizing": 2,
-    }
+    _STAGE_INDEX = {stage: index for index, stage in enumerate(("decode", "transcribe", "diarize"))}
 
     _current_file: str | None
     _current_progress: float
@@ -773,10 +747,6 @@ class StatusBar(ctk.CTkFrame):
         self._stage_label.grid(row=0, column=1, padx=(4, 0))
         self._default_text_color = theme("text")
 
-    @property
-    def error_message(self) -> str | None:
-        return self._error_message
-
     def update_status(self, *, file=None, progress=None, eta=None, step=None, error=None):
         """Batch update; only the provided fields change. If progress is given without eta, the
         ETA is estimated from the time since the first update() call."""
@@ -815,40 +785,9 @@ class StatusBar(ctk.CTkFrame):
         self._current_stage_index = self.TOTAL_STAGES - 1
         self._refresh()
 
-    def handle_event(self, event: tuple) -> None:
-        kind, payload = event
-        if kind == QUEUE_PROGRESS:
-            self._handle_progress_event(payload)
-        elif kind == QUEUE_ERROR:
-            self._handle_error_event(payload)
-        elif kind == QUEUE_COMPLETE:
-            self._handle_complete_event(payload)
-
     def reset(self) -> None:
         self._reset_state()
         self._refresh()
-
-    def hide(self) -> None:
-        """Hide and clear state. grid_remove() (not grid_forget()) remembers geometry so show()
-        can restore it with a bare grid()."""
-        self.reset()
-        self.grid_remove()
-
-    def show(self) -> None:
-        self.grid()
-
-    def _handle_progress_event(self, payload: dict) -> None:
-        self.update_status(
-            progress=payload.get("percent"),
-            eta=payload.get("eta"),
-            step=payload.get("step"),
-        )
-
-    def _handle_error_event(self, payload: dict) -> None:
-        self.set_error(payload.get("message", "unknown error"))
-
-    def _handle_complete_event(self, payload: dict) -> None:
-        self.set_complete()
 
     def _get_stage_index(self, step: str) -> int:
         """Map a step name to 0/1/2, accepting "decode"/"decoding" forms; unknown names keep the
@@ -1004,9 +943,7 @@ class Bubble(ctk.CTkFrame):
         self.speaker_label.bind("<Escape>", self._on_speaker_escape)
         self.speaker_label.bind("<FocusOut>", self._on_speaker_focus_out)
         self.chat.bind_wheel(self.speaker_label)
-        self._speaker_tooltip = HoverTooltip(
-            self.speaker_label, self.SPEAKER_TIP, font=FONT_STATUS
-        )
+        self._speaker_tooltip = HoverTooltip(self.speaker_label, self.SPEAKER_TIP, font=FONT_STATUS)
 
         self.text_container = ctk.CTkFrame(self, fg_color="transparent", corner_radius=0)
         self.text_container.grid(row=1, column=0, sticky="ew", padx=12, pady=(2, 10))
@@ -1590,13 +1527,6 @@ class ChatView(ctk.CTkFrame):
             return None
         return self._bubbles[0].speaker_label
 
-    def add_bubble(self, speaker: str, text: str) -> None:
-        """Not implemented: add the bubble to the session, then call render_bubbles()."""
-        pass
-
-    def update_speaker_name(self, pyannote_id: str, new_name: str) -> None:
-        self._rename_speakers([pyannote_id], new_name)
-
     def enter_speaker_edit(self, indices: list[int]) -> None:
         """Edit the speaker name shown in a Bubble in place; commit any active edit first."""
         self._commit_active()
@@ -1750,9 +1680,9 @@ class ChatView(ctk.CTkFrame):
         if self._edit_mode_index != index:
             return
         self._edit_mode_index = None
-        self._retag_words(index)
         widget = self._bubble_for.get(index)
         if widget is not None:
+            widget.show_text()
             widget.focus_text()
 
     def _commit_active(self) -> None:
@@ -1769,14 +1699,8 @@ class ChatView(ctk.CTkFrame):
 
     def on_bubble_edit(self, index: int, new_text: str) -> None:
         new_text = new_text.strip()
-        if new_text and new_text != self.bubble_text(index):
-            if self.session is not None:
-                self.session.update_bubble(index, text=new_text)
-
-    def _retag_words(self, index: int) -> None:
-        widget = self._bubble_for.get(index)
-        if widget is not None:
-            widget.show_text()
+        if new_text and new_text != self.bubble_text(index) and self.session is not None:
+            self.session.update_bubble(index, text=new_text)
 
     def _on_global_click(self, event) -> None:
         """A click anywhere except in the active editor commits the edit."""
@@ -1800,17 +1724,6 @@ class ChatView(ctk.CTkFrame):
         instead."""
         for seq in ("<MouseWheel>", "<Button-4>", "<Button-5>"):
             tw.bind(seq, lambda e: (self._on_wheel(e), "break")[1])
-
-    def _pointer_inside(self, event) -> bool:
-        try:
-            w = self.winfo_containing(event.x_root, event.y_root)
-        except KeyError, tk.TclError:
-            return False
-        while w is not None:
-            if w == self:
-                return True
-            w = w.master
-        return False
 
     def _pointer_inside(self, x_root: int, y_root: int) -> bool:
         try:
@@ -2043,12 +1956,6 @@ class Scrubber(ctk.CTkFrame):
     def get_position(self) -> float:
         return self._current_position
 
-    def get_duration(self) -> float | None:
-        return self._total_duration
-
-    def set_position(self, seconds: float) -> None:
-        self.update_position(seconds)
-
     def update_position(self, position: float) -> None:
         """Mirror PlaybackManager's clock without notifying it back (prevents feedback loops)."""
         if self._dragging:
@@ -2090,9 +1997,3 @@ class Scrubber(ctk.CTkFrame):
         self._total_duration = None
         self._current_position = 0.0
         self._refresh()
-
-    def show(self) -> None:
-        self.grid(sticky="ew")
-
-    def hide(self) -> None:
-        self.grid_remove()

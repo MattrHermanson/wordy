@@ -2,7 +2,7 @@
 
 import tkinter as tk
 
-from wordy.theme import resolve
+from wordy.app.theme import resolve
 
 
 class HoverTooltip:

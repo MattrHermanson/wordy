@@ -8,7 +8,7 @@ DIARIZATION_DIR = MODELS_DIR / "pyannote-speaker-diarization-community-1"
 SAMPLE_RATE = 16000
 
 BASE_DIR = Path(__file__).resolve().parent
-ASSETS_DIR = BASE_DIR / "assets"
+ASSETS_DIR = BASE_DIR / "app" / "assets"
 
 ICON_SIZE = (16, 16)
 

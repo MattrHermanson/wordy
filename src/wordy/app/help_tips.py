@@ -4,8 +4,6 @@ Edit TIPS to tune the tour. Rendering lives in tip_popup.py.
 """
 
 import json
-import os
-import tempfile
 import tkinter as tk
 from collections.abc import Callable, Iterable
 from dataclasses import dataclass
@@ -13,6 +11,8 @@ from pathlib import Path
 from typing import Any
 
 import platformdirs
+
+from wordy.utils import write_json_atomic
 
 STATE_VERSION = 1
 TRIGGERS = frozenset({"launch", "transcript_ready"})
@@ -139,21 +139,8 @@ def load_seen(path: Path | None = None) -> set[str]:
 
 def save_seen(seen: set[str], path: Path | None = None) -> None:
     """Atomically write dismissed tip IDs as JSON."""
-    state_file = _resolve_path(path)
-    state_file.parent.mkdir(parents=True, exist_ok=True)
     payload = {"version": STATE_VERSION, "seen": {tip_id: True for tip_id in sorted(seen)}}
-    fd, temp_path = tempfile.mkstemp(prefix="help_tips_", suffix=".json", dir=state_file.parent)
-    try:
-        with os.fdopen(fd, "w", encoding="utf-8") as handle:
-            json.dump(payload, handle, indent=2, ensure_ascii=False)
-            handle.write("\n")
-        os.replace(temp_path, state_file)
-    except Exception:
-        try:
-            os.unlink(temp_path)
-        except OSError:
-            pass
-        raise
+    write_json_atomic(_resolve_path(path), payload, prefix="help_tips_")
 
 
 def reset_seen(path: Path | None = None) -> None:
@@ -289,7 +276,7 @@ class TipManager:
             if target is None:
                 continue  # anchor is not on screen; skip without marking it seen
 
-            from wordy.tip_popup import TipPopup
+            from wordy.app.tip_popup import TipPopup
 
             title_font, body_font = self._fonts() if self._fonts is not None else (None, None)
             self._popup = TipPopup(

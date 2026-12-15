@@ -4,9 +4,9 @@ import tkinter as tk
 
 import customtkinter as ctk
 
+from wordy.app.help_tips import TipSpec
+from wordy.app.theme import resolve, theme
 from wordy.config import ICON_SIZE
-from wordy.help_tips import TipSpec
-from wordy.theme import resolve, theme
 from wordy.utils import load_photo_icon
 
 

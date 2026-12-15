@@ -19,23 +19,20 @@ class SessionManager:
         self.sample_rate = audio_info.get("sample_rate", 16000)
         self.duration = audio_info.get("duration", 0.0)
 
-    @property
-    def session_path(self) -> str:
-        return str(self._store.session_path)
-
     def load(self) -> bool:
-        if not self._store.load():
+        data = self._store.load()
+        if data is None:
             return False
 
-        self.speakers = self._store.speakers
-        self.bubbles = self._store.bubbles
-        self.stages = dict(self._store.stages)
-        self.whisper = dict(self._store.whisper)
-        self.whisper["windows"] = list(self._store.whisper["windows"])
-        self.transcript_words = self._store.transcript_words
+        self.speakers = data["speakers"]
+        self.bubbles = data["bubbles"]
+        self.stages = dict(data["stages"])
+        self.whisper = dict(data["whisper"])
+        self.whisper["windows"] = list(data["whisper"]["windows"])
+        self.transcript_words = data["transcript_words"]
         self._is_dirty = False
-        self.sample_rate = self._store.sample_rate
-        self.duration = self._store.duration
+        self.sample_rate = data["sample_rate"]
+        self.duration = data["duration"]
         return True
 
     def _payload(self) -> dict:
@@ -52,8 +49,7 @@ class SessionManager:
         }
 
     def save(self) -> bool:
-        self._store.data = self._payload()
-        saved = self._store.save()
+        saved = self._store.save(self._payload())
         if saved:
             self._is_dirty = False
         return saved
@@ -63,12 +59,6 @@ class SessionManager:
 
     def is_dirty(self) -> bool:
         return self._is_dirty
-
-    def is_complete(self) -> bool:
-        return self.stages["transcribe"] == "done" and self.stages["diarize"] == "done"
-
-    def resume_index(self) -> int:
-        return len(self.whisper.get("windows", []))
 
     def _apply_whisper_meta(self, meta: dict | None) -> None:
         if not meta:
@@ -121,10 +111,6 @@ class SessionManager:
                 self.bubbles[index][key] = value
             self.mark_dirty()
 
-    def add_bubble(self, bubble: dict) -> None:
-        self.bubbles.append(bubble)
-        self.mark_dirty()
-
     def update_speaker_name(self, pyannote_id: str, display_name: str) -> None:
         self.speakers[pyannote_id] = display_name
         self.mark_dirty()
@@ -134,19 +120,10 @@ class SessionManager:
             return self.bubbles[index]
         return None
 
-    def get_bubble_by_time(self, time: float) -> dict | None:
-        for bubble in self.bubbles:
-            if bubble["start"] <= time <= bubble["end"]:
-                return bubble
-        return None
-
     def get_speaker_display_name(self, pyannote_id: str) -> str:
         return self.speakers.get(pyannote_id, pyannote_id)
 
     def flush(self) -> bool:
         if self._is_dirty:
             return self.save()
-        return self._store.flush()
-
-    def to_dict(self) -> dict:
-        return self._payload()
+        return True

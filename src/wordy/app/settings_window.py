@@ -6,9 +6,9 @@ from tkinter import messagebox
 
 import customtkinter as ctk
 
+from wordy.app.theme import theme
 from wordy.playback import output_device_choices
 from wordy.settings import PAGES, SETTINGS, Setting, SettingsStore
-from wordy.theme import theme
 
 
 class SettingsWindow(ctk.CTkToplevel):

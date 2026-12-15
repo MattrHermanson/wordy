@@ -1,14 +1,14 @@
 """Declarative user settings: definitions, validation, defaults, and JSON persistence."""
 
 import json
-import os
-import tempfile
 from collections.abc import Callable
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
 import platformdirs
+
+from wordy.utils import write_json_atomic
 
 SETTINGS_VERSION = 1
 
@@ -238,20 +238,6 @@ class SettingsStore:
         self._listeners.setdefault(key, []).append(callback)
 
     def save(self) -> None:
-        """Atomically write all values (temp file in the same directory, then os.replace)."""
-        self.path.parent.mkdir(parents=True, exist_ok=True)
+        """Atomically write all values."""
         payload = {"version": SETTINGS_VERSION, "values": self._values}
-        fd, temp_path = tempfile.mkstemp(
-            prefix="settings_", suffix=".json", dir=self.path.parent
-        )
-        try:
-            with os.fdopen(fd, "w", encoding="utf-8") as handle:
-                json.dump(payload, handle, indent=2, ensure_ascii=False)
-                handle.write("\n")
-            os.replace(temp_path, self.path)
-        except Exception:
-            try:
-                os.unlink(temp_path)
-            except OSError:
-                pass
-            raise
+        write_json_atomic(self.path, payload, prefix="settings_")

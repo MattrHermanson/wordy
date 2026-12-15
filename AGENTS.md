@@ -12,20 +12,21 @@ Local Tkinter/CustomTkinter transcription app for journalists: Whisper-base + Py
 
 ## Architecture
 
-- `src/wordy/main.py` → `app.py:App`. `App` owns the session and `PlaybackManager`; widgets live in `NoFileScreen` / `MainScreen` / `ChatView` / `Scrubber` / `StatusBar`, all in `app.py`.
+- `src/wordy/main.py` → `wordy.app:App` (`src/wordy/app/app.py`). UI modules live under `src/wordy/app/`: `app.py` widgets, `theme.py`, `tooltip.py`, `tip_popup.py`, `settings_window.py`, `help_tips.py`, and `assets/`. Shared `utils.py` holds icon loading, duration formatting, and atomic JSON writes.
+- `App` owns the session and `PlaybackManager`; widgets live in `NoFileScreen` / `MainScreen` / `ChatView` / `Scrubber` / `StatusBar`, all in `app.py`.
 - Tk main thread owns all widgets and session state. `app.py:_start_worker` decodes and transcribes on a daemon thread and communicates only via `queue.Queue` events (`stage`, `progress`, `done`, `error`); `_poll` applies them on the Tk thread. Never touch widgets or session state from the worker.
 - Pipeline lives in `transcribe.py`: Whisper word timestamps (`transformers`, `local_files_only=True`) → pyannote diarization → label each word by max turn overlap → merge consecutive same-speaker words into bubbles. Heavy torch/transformers imports are deliberately delayed until needed; keep it that way so the UI starts quickly.
-- `audio_io.py`: decode any librosa-supported audio to 16 kHz mono float32 NumPy. `playback.py`: in-memory `sounddevice` playback by slicing the array. `export.py`: `.txt` export. `utils.py`: bundled icon loading.
-- `config.py` must import nothing from `wordy` (cycle guard). It resolves `models/` and `assets/` relative to the package and defines `pick_device()`.
+- `audio_io.py`: decode any librosa-supported audio to 16 kHz mono float32 NumPy. `playback.py`: in-memory `sounddevice` playback by slicing the array. `export.py`: `.txt` export. `utils.py`: bundled icon loading, duration formatting, and atomic JSON writes.
+- `config.py` must import nothing from `wordy` (cycle guard). It resolves `models/` and `src/wordy/app/assets/` relative to the package and defines `pick_device()`.
 - Default device is auto GPU (CUDA, then Apple MPS, then CPU); `--cpu` skips GPU. Models are loaded from `models/`, not downloaded at runtime.
 
 ## First-Run Help Tips (Coach Marks)
 
-The tour is data-driven. `src/wordy/help_tips.py` owns tip content (`TIPS`), anchor resolution (`ANCHORS`), trigger names (`TRIGGERS`), completion actions (`ACTIONS`), dismissed-tip persistence, and `TipManager`; `src/wordy/tip_popup.py:TipPopup` renders the floating card. `App.__init__` creates `self.tips` before building the screens; all tip code runs on the Tk thread.
+The tour is data-driven. `src/wordy/app/help_tips.py` owns tip content (`TIPS`), anchor resolution (`ANCHORS`), trigger names (`TRIGGERS`), completion actions (`ACTIONS`), dismissed-tip persistence, and `TipManager`; `src/wordy/app/tip_popup.py:TipPopup` renders the floating card. `App.__init__` creates `self.tips` before building the screens; all tip code runs on the Tk thread.
 
 ### Add or edit a tip
 
-- Add or edit a `TipSpec` in `TIPS` (`src/wordy/help_tips.py`). No changes to `tip_popup.py` or `app.py` are needed for copy or placement tweaks; rerouting completion to a new action needs an event hook (see Completion actions).
+- Add or edit a `TipSpec` in `TIPS` (`src/wordy/app/help_tips.py`). No changes to `tip_popup.py` or `app.py` are needed for copy or placement tweaks; rerouting completion to a new action needs an event hook (see Completion actions).
 - Fields: `id` (unique, stable identifier), `trigger`, `anchor`, `title`, `body`, `side` (`below` / `above` / `left` / `right`; placement is clamped to the window, not auto-flipped), `dx` / `dy` (pixel offsets from the preferred side's gap), `order` (ascending within a trigger), and `complete_on` (non-empty tuple of action names from `ACTIONS` that finish the tip when performed).
 - Keep an existing `id` when editing copy or placement so it stays marked as seen; changing `id` makes it a new tip that will show again. Removing an entry leaves an ignored id in `help_tips.json`.
 - Use a trigger from `TRIGGERS`, an anchor from `ANCHORS`, and actions from `ACTIONS`. `_validate_tips()` runs at import and raises `ValueError` for duplicate ids or unknown trigger/anchor/side/action values, or a tip with no `complete_on`.
@@ -85,7 +86,7 @@ TipSpec(
 
 ## Gotchas
 
-- `config.asset()` is the way to resolve bundled assets (`src/wordy/assets/`). Fonts are currently stubbed to system `Arial` in `app.py:init_fonts`; bundled font files remain under `assets/fonts/` for future custom font loading.
+- `config.asset()` is the way to resolve bundled assets (`src/wordy/app/assets/`). Fonts are currently stubbed to system `Arial` in `app.py:init_fonts`; bundled font files remain under `app/assets/fonts/` for future custom font loading.
 - Session JSON shape: `source`, `sample_rate`, `duration`, `speakers` (`pyannote_id -> display_name`), `bubbles` (`speaker`, `start`, `end`, `text`, `words`, `edited`).
 - Edits are committed and dirty sessions flushed on file switch and quit; preserve that when changing UI flows.
 
