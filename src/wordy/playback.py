@@ -72,20 +72,24 @@ class PlaybackManager:
         """Use this device for subsequent playback; None restores the system default."""
         self._output_device = output_device or "default"
 
-    def play(self, start: float = 0.0, end: float | None = None) -> None:
-        """Play audio[start:end] in seconds, replacing whatever is playing."""
+    def play(self, start: float = 0.0, end: float | None = None) -> float | None:
+        """Play audio[start:end] in seconds, replacing whatever is playing. Return the applied
+        start time, or None when the range is empty."""
         self.stop()
         end = self.duration if end is None else min(end, self.duration)
         start = max(0.0, min(start, end))
         clip = self.audio_data[int(start * self.sample_rate) : int(end * self.sample_rate)]
+        self._start, self._end = start, end
         if len(clip) == 0:
-            return
+            self._playing = False
+            return None
         device = _resolve_output_device(self._output_device)
         if device is None:
             sd.play(clip, self.sample_rate)  # non-blocking
         else:
             sd.play(clip, self.sample_rate, device=device)  # non-blocking
-        self._start, self._end, self._t0, self._playing = start, end, time.monotonic(), True
+        self._t0, self._playing = time.monotonic(), True
+        return start
 
     def stop(self) -> None:
         """Stop playback; position() keeps reporting where it stopped."""

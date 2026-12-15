@@ -493,10 +493,16 @@ class App(tk.Tk):
         else:
             self.playback.seek(seconds)
         self.tips.performed("timeline_seeked")
+        self.main_screen.chat.scroll_to_time(seconds)
 
-    def on_chat_playback(self, start: float) -> None:
-        self.main_screen.scrubber.update_position(start)
-        self.main_screen.scrubber.set_playing(True)
+    def play_range(self, start: float, end: float) -> None:
+        """Play a transcript range and move the scrubber's playhead to its actual start."""
+        if self.playback is None:
+            return
+        applied = self.playback.play(start, end)
+        scrubber = self.main_screen.scrubber
+        scrubber.update_position(self.playback.position() if applied is None else applied)
+        scrubber.set_playing(self.playback.is_playing)
 
     def _tick(self) -> None:
         """Mirror PlaybackManager's real position into the scrubber display."""
@@ -618,7 +624,7 @@ class MainScreen(ctk.CTkFrame):
         self.chat = ChatView(
             self,
             settings=app.settings,
-            on_playback_started=app.on_chat_playback,
+            on_play_range=app.play_range,
             on_tip_action=app.tips.performed,
         )
         self.scrubber = Scrubber(
@@ -1454,12 +1460,14 @@ class ChatView(ctk.CTkFrame):
     that word, right-click plays with the configured context. Word tags are b<bubble>_w<word>,
     mapping to bubble["words"][N]."""
 
+    SCROLL_TOP_MARGIN = 16
+
     def __init__(
         self,
         parent,
         session_manager: SessionManager | None = None,
         playback_manager: PlaybackManager | None = None,
-        on_playback_started=None,
+        on_play_range=None,
         settings: SettingsStore | None = None,
         on_tip_action=None,
     ):
@@ -1468,7 +1476,7 @@ class ChatView(ctk.CTkFrame):
         super().__init__(parent, fg_color=theme("background"), corner_radius=0)
         self.session = session_manager
         self.playback = playback_manager
-        self._on_playback_started = on_playback_started
+        self._on_play_range = on_play_range
         self._on_tip_action = on_tip_action
         self.settings = settings if settings is not None else SettingsStore()
         self._speakers: dict[str, str] = {}
@@ -1619,6 +1627,37 @@ class ChatView(ctk.CTkFrame):
         self._bubble_data = []
         self._canvas.yview_moveto(0)
 
+    def scroll_to_time(self, seconds: float) -> None:
+        """Scroll the bubble containing seconds, or the next upcoming bubble, near the top."""
+        index = self._bubble_index_at(seconds)
+        widget = self._bubble_for.get(index) if index is not None else None
+        if widget is None:
+            return
+        self.update_idletasks()
+        bbox = self._canvas.bbox("all")
+        if not bbox:
+            return
+        height = bbox[3] - bbox[1]
+        viewport = self._canvas.winfo_height()
+        if height <= viewport:
+            return
+        offset = widget.winfo_y() - self.SCROLL_TOP_MARGIN
+        offset = max(0.0, min(float(offset), float(height - viewport)))
+        self._canvas.yview_moveto(offset / height)
+
+    def _bubble_index_at(self, seconds: float) -> int | None:
+        """Index of the bubble spanning seconds, falling back to the next bubble or the last."""
+        if not self._bubble_data:
+            return None
+        for index, bubble in enumerate(self._bubble_data):
+            try:
+                end = float(bubble.get("end", 0.0))
+            except (TypeError, ValueError):
+                continue
+            if seconds < end:
+                return index
+        return len(self._bubble_data) - 1
+
     def first_tip_anchor(self) -> tk.Widget | None:
         """First rendered bubble for tip anchoring, or None before a transcript exists."""
         if not self._bubbles:
@@ -1687,11 +1726,11 @@ class ChatView(ctk.CTkFrame):
         return self.get_bubble(index).get("text", "")
 
     def _play(self, start: float, end: float) -> None:
-        if self.playback is not None:
-            actual_start = max(0.0, start)
+        actual_start = max(0.0, start)
+        if self._on_play_range is not None:
+            self._on_play_range(actual_start, end)
+        elif self.playback is not None:
             self.playback.play(actual_start, end)
-            if self._on_playback_started is not None:
-                self._on_playback_started(actual_start)
 
     def on_bubble_play(self, index: int, padding: float = 0.0) -> None:
         bubble = self.get_bubble(index)
