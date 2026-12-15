@@ -5,36 +5,34 @@ import tkinter as tk
 import customtkinter as ctk
 
 from wordy.app.help_tips import TipSpec
-from wordy.app.theme import resolve, theme
-from wordy.config import ICON_SIZE
+from wordy.app.theme import (
+    HAIRLINE_WIDTH,
+    ICON_ASSETS,
+    ICON_SIZES,
+    RADIUS_CARD,
+    TIP_ICON_GAP,
+    TIP_MARGIN,
+    TIP_PADDING,
+    TIP_TITLE_GAP,
+    TIP_WIDTH,
+    font,
+    resolve,
+    theme,
+)
 from wordy.utils import load_photo_icon
 
 
 class TipPopup(ctk.CTkFrame):
     """Floating coach mark placed inside the App window near a target widget."""
 
-    WIDTH = 288
-    PADDING = 14
-    MARGIN = 8
-    DISMISS_ICON = "xmark-solid-full.png"  # placeholder until a close icon is chosen
-
-    def __init__(
-        self,
-        app,
-        spec: TipSpec,
-        target: tk.Widget,
-        on_dismiss,
-        *,
-        title_font=None,
-        body_font=None,
-    ) -> None:
+    def __init__(self, app, spec: TipSpec, target: tk.Widget, on_dismiss) -> None:
         super().__init__(
             app,
-            width=self.WIDTH,
-            corner_radius=10,
-            border_width=1,
+            width=TIP_WIDTH,
+            corner_radius=RADIUS_CARD,
+            border_width=HAIRLINE_WIDTH,
             fg_color=theme("surface"),
-            border_color=theme("accent"),
+            border_color=theme("tip_border"),
         )
         self.app = app
         self.spec = spec
@@ -47,14 +45,9 @@ class TipPopup(ctk.CTkFrame):
 
         # CTkFrame is fixed-size by default; let the packed content drive the height.
         self.pack_propagate(True)
-        inner_width = self.WIDTH - 2 * self.PADDING
-        if title_font is None:
-            title_font = ctk.CTkFont(family="Arial", size=16)
-        if body_font is None:
-            body_font = ctk.CTkFont(family="Arial", size=12)
-
-        button_width, button_height = ICON_SIZE
-        title_width = inner_width - button_width - 8
+        inner_width = TIP_WIDTH - 2 * TIP_PADDING
+        button_width, button_height = ICON_SIZES["compact"]
+        title_width = inner_width - button_width - TIP_ICON_GAP
         self._title_label = ctk.CTkLabel(
             self,
             text=spec.title,
@@ -62,10 +55,12 @@ class TipPopup(ctk.CTkFrame):
             wraplength=title_width,
             anchor="w",
             justify="left",
-            font=title_font,
+            font=font("ui_strong"),
             text_color=theme("primary"),
         )
-        self._title_label.pack(anchor="w", padx=(self.PADDING, 0), pady=(self.PADDING, 4))
+        self._title_label.pack(
+            anchor="w", padx=(TIP_PADDING, 0), pady=(TIP_PADDING, TIP_TITLE_GAP)
+        )
 
         self._body_label = ctk.CTkLabel(
             self,
@@ -74,15 +69,15 @@ class TipPopup(ctk.CTkFrame):
             wraplength=inner_width,
             anchor="w",
             justify="left",
-            font=body_font,
+            font=font("body"),
             text_color=theme("text"),
         )
-        self._body_label.pack(fill="x", padx=self.PADDING, pady=(0, self.PADDING))
+        self._body_label.pack(fill="x", padx=TIP_PADDING, pady=(0, TIP_PADDING))
 
-        self._dismiss_icon = load_photo_icon(self.DISMISS_ICON, ICON_SIZE, resolve("primary"))
-        self._dismiss_hover_icon = load_photo_icon(
-            self.DISMISS_ICON, ICON_SIZE, resolve("secondary")
-        )
+        dismiss_asset = ICON_ASSETS["dismiss"]
+        compact = ICON_SIZES["compact"]
+        self._dismiss_icon = load_photo_icon(dismiss_asset, compact, resolve("primary"))
+        self._dismiss_hover_icon = load_photo_icon(dismiss_asset, compact, resolve("secondary"))
         # A plain Label gives exact pixel dimensions; CTkButton enforces a larger minimum size.
         self._button = tk.Label(
             self,
@@ -103,7 +98,7 @@ class TipPopup(ctk.CTkFrame):
         self._button.bind(
             "<Leave>", lambda _event: self._button.configure(image=self._dismiss_icon)
         )
-        self._button.place(relx=1.0, x=-self.PADDING, y=self.PADDING, anchor="ne")
+        self._button.place(relx=1.0, x=-TIP_PADDING, y=TIP_PADDING, anchor="ne")
 
         self.bind("<Configure>", self._on_configure, add="+")
 
@@ -223,10 +218,10 @@ class TipPopup(ctk.CTkFrame):
             x = target_x + target_width / 2 - popup_width / 2 + gap_x
             y = target_y + target_height + gap_y
 
-        max_x = max(self.MARGIN, app_width - popup_width - self.MARGIN)
-        max_y = max(self.MARGIN, app_height - popup_height - self.MARGIN)
-        x = max(self.MARGIN, min(x, max_x))
-        y = max(self.MARGIN, min(y, max_y))
+        max_x = max(TIP_MARGIN, app_width - popup_width - TIP_MARGIN)
+        max_y = max(TIP_MARGIN, app_height - popup_height - TIP_MARGIN)
+        x = max(TIP_MARGIN, min(x, max_x))
+        y = max(TIP_MARGIN, min(y, max_y))
 
         self.place(x=round(x), y=round(y))
         self.lift()

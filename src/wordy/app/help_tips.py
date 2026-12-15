@@ -5,7 +5,7 @@ Edit TIPS to tune the tour. Rendering lives in tip_popup.py.
 
 import json
 import tkinter as tk
-from collections.abc import Callable, Iterable
+from collections.abc import Iterable
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
@@ -162,12 +162,10 @@ class TipManager:
         *,
         reset_tips: bool = False,
         force_tour: bool = False,
-        fonts: Callable[[], tuple[Any, Any]] | None = None,
         state_file: Path | None = None,
     ) -> None:
         self.app = app
         self._force_tour = force_tour
-        self._fonts = fonts
         self._state_file = Path(state_file) if state_file is not None else None
         self._popup = None
         self._queue: list[TipSpec] = []
@@ -278,14 +276,11 @@ class TipManager:
 
             from wordy.app.tip_popup import TipPopup
 
-            title_font, body_font = self._fonts() if self._fonts is not None else (None, None)
             self._popup = TipPopup(
                 self.app,
                 spec,
                 target,
                 on_dismiss=self._on_popup_dismissed,
-                title_font=title_font,
-                body_font=body_font,
             )
             self._popup.present()
             return

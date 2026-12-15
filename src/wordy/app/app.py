@@ -10,6 +10,8 @@
 # 7. No undo for combining speakers
 # 8. No undo for text edit
 # 9. Scrubber position and chat bubbles should be tied together unless overridden
+# 10. Copy to clipboard button in bubble
+# 11. Settings menu not trackpad scrollable
 
 import os
 import queue
@@ -27,43 +29,44 @@ import customtkinter as ctk
 from wordy.app.animation import Tween, curve_for
 from wordy.app.help_tips import TipManager
 from wordy.app.settings_window import SettingsWindow
-from wordy.app.theme import _mix, resolve, speaker_color, theme
+from wordy.app.theme import (
+    APP_ICON_ASSET,
+    COPY_BUTTON_INSET,
+    COPY_BUTTON_SIZE,
+    COPY_HEADER_RESERVE,
+    HAIRLINE_WIDTH,
+    ICON_ASSETS,
+    ICON_SIZES,
+    RADIUS_CARD,
+    RADIUS_CONTROL,
+    SCRUBBER_HEIGHT,
+    SCRUBBER_PLAYHEAD_RADIUS,
+    SCRUBBER_PLAYHEAD_SIZE,
+    SCRUBBER_TRACK_HEIGHT,
+    SCRUBBER_TRACK_RADIUS,
+    SPEAKER_COLOR,
+    STATUS_BAR_PROGRESS_HEIGHT,
+    TRANSPORT_BUTTON_SIZE,
+    WORDMARK_ASSET,
+    WORDMARK_SIZE,
+    font,
+    init_fonts,
+    resolve,
+    set_text_size,
+    theme,
+)
 from wordy.audio_io import load_audio
 from wordy.config import SAMPLE_RATE, asset, pick_device
 from wordy.export import ExportManager
 from wordy.playback import PlaybackManager
 from wordy.session import SessionManager
 from wordy.settings import SettingsStore
-from wordy.utils import fmt, load_icon
+from wordy.utils import fmt, load_icon, load_image, load_photo_icon
 
 STAGES = ["decode", "transcribe", "diarize", "ready"]
 
 # Share of overall progress each stage represents (sums to 1.0). Tune from a real run.
 STAGE_WEIGHTS = {"decode": 0.05, "transcribe": 0.65, "diarize": 0.30}
-
-FONT_BUTTON: ctk.CTkFont
-FONT_STATUS: ctk.CTkFont
-FONT_BODY: ctk.CTkFont
-FONT_SPEAKER: ctk.CTkFont
-
-FONT_SIZE_PRESETS = {
-    "small": {"button": 16, "status": 12, "body": 14, "speaker": 11},
-    "medium": {"button": 18, "status": 13, "body": 16, "speaker": 12},
-    "large": {"button": 20, "status": 14, "body": 18, "speaker": 13},
-}
-
-
-def init_fonts(text_size: str = "medium") -> None:
-    available = set(tkfont.families())
-    body_family = "Newsreader" if "Newsreader" in available else "Georgia"
-    display_family = "DM Serif Display" if "DM Serif Display" in available else "Georgia"
-    sizes = FONT_SIZE_PRESETS.get(text_size, FONT_SIZE_PRESETS["medium"])
-
-    global FONT_BUTTON, FONT_STATUS, FONT_BODY, FONT_SPEAKER
-    FONT_BUTTON = ctk.CTkFont(family="Arial", size=sizes["button"])
-    FONT_STATUS = ctk.CTkFont(family=display_family, size=sizes["status"])
-    FONT_BODY = ctk.CTkFont(family=body_family, size=sizes["body"], weight="normal")
-    FONT_SPEAKER = ctk.CTkFont(family=display_family, size=sizes["speaker"], weight="normal")
 
 
 class App(tk.Tk):
@@ -78,7 +81,7 @@ class App(tk.Tk):
     ) -> None:
         super().__init__()
         # Keep a reference: Tk does not own the PhotoImage and it would disappear if collected.
-        self._app_icon = tk.PhotoImage(file=str(asset("app-icon-press-seal.png")))
+        self._app_icon = tk.PhotoImage(file=str(asset(APP_ICON_ASSET)))
         self.iconphoto(True, self._app_icon)
         self.settings = SettingsStore.load()
         ctk.set_appearance_mode(self.settings.get("appearance_mode"))
@@ -107,7 +110,6 @@ class App(tk.Tk):
             self,
             reset_tips=reset_tips,
             force_tour=force_tour,
-            fonts=lambda: (FONT_BODY, FONT_STATUS),
         )
 
         self._build_menu()
@@ -145,11 +147,7 @@ class App(tk.Tk):
             self.settings.subscribe(key, applier)
 
     def _apply_text_size(self, text_size: str) -> None:
-        sizes = FONT_SIZE_PRESETS.get(text_size, FONT_SIZE_PRESETS["medium"])
-        FONT_BUTTON.configure(size=sizes["button"])
-        FONT_STATUS.configure(size=sizes["status"])
-        FONT_BODY.configure(size=sizes["body"])
-        FONT_SPEAKER.configure(size=sizes["speaker"])
+        set_text_size(text_size)
         self.main_screen.chat.refresh_fonts()
 
     def _apply_audio_output_device(self, device: str) -> None:
@@ -614,19 +612,55 @@ class App(tk.Tk):
 class NoFileScreen(ctk.CTkFrame):
     def __init__(self, parent, open_callback) -> None:
         super().__init__(parent, fg_color=theme("background"), corner_radius=0)
+        content = ctk.CTkFrame(self, fg_color="transparent")
+        content.pack(expand=True)
+
+        self.wordmark = ctk.CTkLabel(
+            content,
+            text="",
+            image=load_image(WORDMARK_ASSET, WORDMARK_SIZE),
+            fg_color="transparent",
+        )
+        self.wordmark.pack(pady=(0, 10))
+
+        self.tagline = ctk.CTkLabel(
+            content,
+            text="Spoken word, set in ink—privately on your desk.",
+            font=font("body"),
+            text_color=theme("secondary"),
+        )
+        self.tagline.pack(pady=(0, 22))
+
         self.landing_button = ctk.CTkButton(
-            self,
-            text="Open File",
+            content,
+            text="Open file",
             command=open_callback,
-            font=FONT_BUTTON,
-            width=128,
+            image=load_icon(ICON_ASSETS["open_file"], ICON_SIZES["inline"], theme("background")),
+            compound="left",
+            font=font("ui_strong"),
+            width=176,
             height=48,
-            corner_radius=8,
+            corner_radius=RADIUS_CONTROL,
             fg_color=theme("primary"),
             hover_color=theme("secondary"),
             text_color=theme("background"),
         )
-        self.landing_button.pack(expand=True)
+        self.landing_button.pack()
+
+        privacy = ctk.CTkFrame(content, fg_color="transparent")
+        privacy.pack(pady=(18, 0))
+        ctk.CTkLabel(
+            privacy,
+            text="",
+            image=load_icon(ICON_ASSETS["offline_seal"], ICON_SIZES["inline"], theme("secondary")),
+            fg_color="transparent",
+        ).pack(side="left", padx=(0, 6))
+        ctk.CTkLabel(
+            privacy,
+            text="Runs on your laptop. Nothing leaves your desk.",
+            font=font("body"),
+            text_color=theme("secondary"),
+        ).pack(side="left")
 
 
 class MainScreen(ctk.CTkFrame):
@@ -649,10 +683,24 @@ class MainScreen(ctk.CTkFrame):
         )
 
         self.columnconfigure(0, weight=1)
-        self.rowconfigure(1, weight=1)
+        self.rowconfigure(2, weight=1)
         self.status.grid(row=0, column=0, sticky="ew")
-        self.chat.grid(row=1, column=0, sticky="nsew")
-        self.scrubber.grid(row=2, column=0, sticky="ew")
+        self._status_rule = ctk.CTkFrame(
+            self,
+            height=HAIRLINE_WIDTH,
+            corner_radius=0,
+            fg_color=theme("rule_on_surface"),
+        )
+        self._status_rule.grid(row=1, column=0, sticky="ew")
+        self.chat.grid(row=2, column=0, sticky="nsew")
+        self._scrubber_rule = ctk.CTkFrame(
+            self,
+            height=HAIRLINE_WIDTH,
+            corner_radius=0,
+            fg_color=theme("rule"),
+        )
+        self._scrubber_rule.grid(row=3, column=0, sticky="ew")
+        self.scrubber.grid(row=4, column=0, sticky="ew")
 
 
 class StatusBar(ctk.CTkFrame):
@@ -672,7 +720,7 @@ class StatusBar(ctk.CTkFrame):
     ETA_WIDTH = 100
     TEXT_PAD = 6  # slack so truncated text never touches the cell edge
 
-    PROGRESS_COLOR = theme("accent")
+    PROGRESS_COLOR = theme("progress")
     ERROR_COLOR = theme("primary")
     TRACK_COLOR = theme("background")  # (light mode, dark mode)
 
@@ -713,7 +761,7 @@ class StatusBar(ctk.CTkFrame):
             text="",
             width=self.FILE_COL_WIDTH,
             anchor="w",
-            font=FONT_STATUS,
+            font=font("meta"),
             text_color=theme("text"),
         )
         self._file_label.grid(row=0, column=0, sticky="w", padx=(12, 8), pady=6)
@@ -722,7 +770,11 @@ class StatusBar(ctk.CTkFrame):
         middle.grid(row=0, column=1, sticky="ew", padx=8, pady=6)
         middle.columnconfigure(0, weight=1)
         self._bar = ctk.CTkProgressBar(
-            middle, height=10, progress_color=self.PROGRESS_COLOR, fg_color=self.TRACK_COLOR
+            middle,
+            height=STATUS_BAR_PROGRESS_HEIGHT,
+            corner_radius=SCRUBBER_TRACK_RADIUS,
+            progress_color=self.PROGRESS_COLOR,
+            fg_color=self.TRACK_COLOR,
         )
         self._bar.grid(row=0, column=0, sticky="ew")
         self._percent_label = ctk.CTkLabel(
@@ -730,7 +782,7 @@ class StatusBar(ctk.CTkFrame):
             text="",
             width=self.PERCENT_WIDTH,
             anchor="e",
-            font=FONT_STATUS,
+            font=font("meta"),
             text_color=theme("text"),
         )
         self._percent_label.grid(row=0, column=1, padx=(8, 0))
@@ -739,7 +791,7 @@ class StatusBar(ctk.CTkFrame):
             text="",
             width=self.ETA_WIDTH,
             anchor="w",
-            font=FONT_STATUS,
+            font=font("meta"),
             text_color=theme("secondary"),
         )
         self._eta_label.grid(row=0, column=2, padx=(4, 0))
@@ -751,7 +803,7 @@ class StatusBar(ctk.CTkFrame):
             text="",
             width=self.STEP_COL_WIDTH,
             anchor="e",
-            font=FONT_STATUS,
+            font=font("meta"),
             text_color=theme("text"),
         )
         self._step_label.grid(row=0, column=0)
@@ -760,7 +812,7 @@ class StatusBar(ctk.CTkFrame):
             text="",
             width=self.STAGE_COL_WIDTH,
             anchor="w",
-            font=FONT_STATUS,
+            font=font("meta"),
             text_color=theme("secondary"),
         )
         self._stage_label.grid(row=0, column=1, padx=(4, 0))
@@ -830,23 +882,23 @@ class StatusBar(ctk.CTkFrame):
         if not path:
             return ""
         max_px = self.FILE_COL_WIDTH - self.TEXT_PAD
-        if FONT_STATUS.measure(path) <= max_px:
+        if font("meta").measure(path) <= max_px:
             return path
         stem, ext = os.path.splitext(path)
         for keep in range(len(stem) - 1, -1, -1):  # how many stem chars to keep
             head = (keep + 1) // 2
             tail = keep - head
             candidate = stem[:head] + "..." + (stem[-tail:] if tail else "") + ext
-            if FONT_STATUS.measure(candidate) <= max_px:
+            if font("meta").measure(candidate) <= max_px:
                 return candidate
         return "..." + ext
 
     def _truncate_end(self, text: str, max_px: int) -> str:
-        if FONT_STATUS.measure(text) <= max_px:
+        if font("meta").measure(text) <= max_px:
             return text
         for n in range(len(text) - 1, -1, -1):
             candidate = text[:n].rstrip() + "..."
-            if FONT_STATUS.measure(candidate) <= max_px:
+            if font("meta").measure(candidate) <= max_px:
                 return candidate
         return "..."
 
@@ -906,7 +958,6 @@ class Bubble(ctk.CTkFrame):
 
     BODY_FG = theme("text")  # (light mode, dark mode)
     BODY_BG = theme("surface")
-    BODY_HOVER_DARKEN = 0.08
 
     def __init__(
         self,
@@ -914,7 +965,6 @@ class Bubble(ctk.CTkFrame):
         chat: ChatView,
         indices: list[int],
         speaker_name: str,
-        accent: tuple[str, str],
         *,
         left: bool = True,
     ):
@@ -922,32 +972,41 @@ class Bubble(ctk.CTkFrame):
         self.chat = chat
         self.indices = list(indices)
         self.speaker_name = speaker_name
-        self.accent = accent
         # Lets ChatView reuse unchanged widgets, including when a bubble changes lane.
-        self.key = (tuple(self.indices), self.speaker_name, accent, left)
+        self.key = (tuple(self.indices), self.speaker_name, left)
         self.edit_widget: tk.Text | None = None  # same as _text while text is being edited
         self._text: tk.Text | None = None
         self._editing_index: int | None = None
         self._editing_speaker = False
         self._speaker_hover = False
         self._bubble_hover = False
+        self._copy_visible = False
+        self._copy_hovered = False
         self._span_marks: dict[int, tuple[str, str]] = {}  # bubble index -> start/end mark names
         self._text_sig: tuple | None = None  # texts last rendered; None forces a rebuild
         # tk.Text does no DPI scaling of its own, so scale its font to match the CTk widgets.
         scale = ctk.ScalingTracker.get_widget_scaling(self)
+        body_font = font("body")
+        speaker_font = font("speaker")
+        meta_font = font("meta")
         self._text_font = tkfont.Font(
-            family=FONT_BODY.cget("family"), size=-round(FONT_BODY.cget("size") * scale)
+            family=body_font.cget("family"), size=-round(body_font.cget("size") * scale)
         )
         self._speaker_font = tkfont.Font(
-            family=FONT_SPEAKER.cget("family"),
-            size=-round(FONT_SPEAKER.cget("size") * scale),
-            weight=FONT_SPEAKER.cget("weight"),
+            family=speaker_font.cget("family"),
+            size=-round(speaker_font.cget("size") * scale),
+            weight=speaker_font.cget("weight"),
+        )
+        self._meta_font = tkfont.Font(
+            family=meta_font.cget("family"),
+            size=-round(meta_font.cget("size") * scale),
+            weight=meta_font.cget("weight"),
         )
 
         self.columnconfigure(0, weight=1)
         self.rowconfigure(0, weight=1)
         # Transparent wrapper supplies an invisible click target larger than the painted bubble.
-        self.body = ctk.CTkFrame(self, corner_radius=10, fg_color=self.BODY_BG)
+        self.body = ctk.CTkFrame(self, corner_radius=RADIUS_CARD, fg_color=self.BODY_BG)
         self.body.grid(
             row=0,
             column=0,
@@ -971,7 +1030,9 @@ class Bubble(ctk.CTkFrame):
             insertwidth=0,
         )
         self._apply_speaker_theme()
-        self.speaker_label.grid(row=0, column=0, sticky="ew", padx=12, pady=(8, 0))
+        self.speaker_label.grid(
+            row=0, column=0, sticky="ew", padx=(12, COPY_HEADER_RESERVE), pady=(8, 0)
+        )
         self.speaker_label.bind("<Button-1>", self._on_speaker_click)
         for seq in RIGHT_CLICK_EVENTS:
             self.speaker_label.bind(seq, self._on_speaker_right_click)
@@ -987,6 +1048,25 @@ class Bubble(ctk.CTkFrame):
         self.text_container.grid(row=1, column=0, sticky="ew", padx=12, pady=(2, 10))
         self.text_container.columnconfigure(0, weight=1)
 
+        self._reload_copy_icons()
+        self.copy_button = tk.Label(
+            self.body,
+            image=self._copy_icon,
+            width=COPY_BUTTON_SIZE,
+            height=COPY_BUTTON_SIZE,
+            bd=0,
+            highlightthickness=0,
+            padx=0,
+            pady=0,
+            bg=resolve("surface"),
+            cursor="hand2",
+        )
+        self.copy_button.bind("<Button-1>", self._on_copy_click)
+        self.copy_button.bind("<Enter>", self._on_copy_enter, add="+")
+        self.copy_button.bind("<Enter>", self._on_bubble_enter, add="+")
+        self.copy_button.bind("<Leave>", self._on_copy_leave, add="+")
+        self.copy_button.bind("<Leave>", self._on_bubble_leave, add="+")
+
         for widget in (self, self.body, self.text_container):
             widget.bind("<Enter>", self._on_bubble_enter)
             widget.bind("<Leave>", self._on_bubble_leave)
@@ -998,10 +1078,7 @@ class Bubble(ctk.CTkFrame):
         self.refresh()
 
     def _body_bg(self) -> str:
-        surface = resolve("surface")
-        if self._bubble_hover:
-            return _mix(surface, resolve("text"), self.BODY_HOVER_DARKEN)
-        return surface
+        return resolve("surface_hover") if self._bubble_hover else resolve("surface")
 
     def _on_bubble_enter(self, _event=None) -> None:
         self._refresh_bubble_hover()
@@ -1015,7 +1092,7 @@ class Bubble(ctk.CTkFrame):
                 return
             x_root, y_root = self.winfo_pointerxy()
             target = self.winfo_containing(x_root, y_root)
-        except (KeyError, tk.TclError):
+        except KeyError, tk.TclError:
             return
         widget = target
         inside = False
@@ -1024,7 +1101,9 @@ class Bubble(ctk.CTkFrame):
                 inside = True
                 break
             widget = getattr(widget, "master", None)
-        if not inside or self.edit_widget is not None or self._editing_speaker:
+        editing = self.edit_widget is not None or self._editing_speaker
+        self._set_copy_visible(inside and not editing)
+        if not inside or editing:
             self._set_bubble_hover(False)
             return
         if target is self.speaker_label:
@@ -1038,6 +1117,58 @@ class Bubble(ctk.CTkFrame):
             return
         self._set_bubble_hover(True)
 
+    def _copyable_text(self) -> str:
+        return " ".join(self.chat.bubble_text(index) for index in self.indices)
+
+    def _set_copy_visible(self, visible: bool) -> None:
+        visible = visible and bool(self._copyable_text())
+        if visible == self._copy_visible:
+            return
+        self._copy_visible = visible
+        if visible:
+            self.copy_button.place(
+                relx=1.0,
+                x=-COPY_BUTTON_INSET,
+                y=COPY_BUTTON_INSET,
+                anchor="ne",
+            )
+            self.copy_button.lift()
+            self._apply_copy_button_theme()
+        else:
+            self._copy_hovered = False
+            self.copy_button.place_forget()
+
+    def _reload_copy_icons(self) -> None:
+        compact = ICON_SIZES["compact"]
+        self._copy_icon = load_photo_icon(ICON_ASSETS["copy"], compact, resolve("secondary"))
+        self._copy_hover_icon = load_photo_icon(ICON_ASSETS["copy"], compact, resolve("primary"))
+
+    def _apply_copy_button_theme(self) -> None:
+        self.copy_button.configure(
+            image=self._copy_hover_icon if self._copy_hovered else self._copy_icon,
+            bg=resolve("control_hover") if self._copy_hovered else self._body_bg(),
+        )
+
+    def _on_copy_enter(self, _event=None) -> None:
+        self._copy_hovered = True
+        self._apply_copy_button_theme()
+
+    def _on_copy_leave(self, _event=None) -> None:
+        self._copy_hovered = False
+        self._apply_copy_button_theme()
+
+    def _on_copy_click(self, _event=None) -> str:
+        self.copy_text()
+        return "break"
+
+    def copy_text(self) -> None:
+        text = self._copyable_text()
+        if not text:
+            return
+        self.clipboard_clear()
+        self.clipboard_append(text)
+        self.update_idletasks()
+
     def _set_bubble_hover(self, hover: bool) -> None:
         if hover == self._bubble_hover:
             return
@@ -1047,6 +1178,8 @@ class Bubble(ctk.CTkFrame):
     def _apply_bubble_theme(self) -> None:
         self.body.configure(fg_color=self._body_bg())
         self._apply_speaker_theme()
+        if hasattr(self, "copy_button"):
+            self._apply_copy_button_theme()
         if self._text is not None:
             self._apply_text_theme(self._text)
 
@@ -1056,7 +1189,7 @@ class Bubble(ctk.CTkFrame):
         return "break"
 
     def _speaker_accent(self) -> str:
-        return self.accent[1] if ctk.get_appearance_mode() == "Dark" else self.accent[0]
+        return resolve(SPEAKER_COLOR)
 
     def _apply_speaker_theme(self) -> None:
         accent = self._speaker_accent()
@@ -1065,11 +1198,12 @@ class Bubble(ctk.CTkFrame):
             fg=accent,
             bg=background,
             insertbackground=accent,
-            selectbackground=resolve("accent"),
-            selectforeground=resolve("background"),
+            selectbackground=resolve("selection_bg"),
+            selectforeground=resolve("selection_fg"),
         )
+        self.speaker_label.tag_configure("speaker_hover", foreground=resolve("speaker_hover"))
         self.speaker_label.tag_configure(
-            "speaker_hover", foreground=_mix(accent, resolve("background"), 0.35)
+            "speaker_meta", font=self._meta_font, foreground=resolve("secondary")
         )
 
     def _speaker_name_end(self) -> str:
@@ -1138,10 +1272,8 @@ class Bubble(ctk.CTkFrame):
         tw.tag_remove("sel", "1.0", "end")
         tw.configure(state="normal")
         tw.delete("1.0", "end")
-        tw.insert(
-            "1.0",
-            f"{self.speaker_name}   {fmt(first['start'])} - {fmt(last['end'])}",
-        )
+        tw.insert("1.0", self.speaker_name)
+        tw.insert("end", f"   {fmt(first['start'])} - {fmt(last['end'])}", "speaker_meta")
         tw.configure(state="disabled", insertwidth=0, cursor="arrow")
 
     def enter_speaker_edit(self) -> None:
@@ -1150,6 +1282,7 @@ class Bubble(ctk.CTkFrame):
             self.speaker_label.focus_set()
             return
         self._editing_speaker = True
+        self._set_copy_visible(False)
         self._set_speaker_hover(False)
         tw = self.speaker_label
         tw.configure(state="normal")
@@ -1172,6 +1305,7 @@ class Bubble(ctk.CTkFrame):
             return
         self._editing_speaker = False
         self._render_speaker()
+        self.after_idle(self._refresh_bubble_hover)
 
     def refresh(self) -> None:
         if not self._editing_speaker:
@@ -1198,15 +1332,25 @@ class Bubble(ctk.CTkFrame):
         tw._wordy_hover = None
         tw.tag_remove("hover", "1.0", "end")
         tw.configure(state="disabled", insertwidth=0, cursor="xterm")
+        self.after_idle(self._refresh_bubble_hover)
 
     def refresh_font(self) -> None:
         """Update the tk.Text fonts and body row height after global font size changes."""
         scale = ctk.ScalingTracker.get_widget_scaling(self)
-        self._text_font.configure(size=-round(FONT_BODY.cget("size") * scale))
+        body_font = font("body")
+        speaker_font = font("speaker")
+        meta_font = font("meta")
+        self._text_font.configure(size=-round(body_font.cget("size") * scale))
         self._speaker_font.configure(
-            size=-round(FONT_SPEAKER.cget("size") * scale),
-            weight=FONT_SPEAKER.cget("weight"),
+            size=-round(speaker_font.cget("size") * scale),
+            weight=speaker_font.cget("weight"),
         )
+        self._meta_font.configure(
+            size=-round(meta_font.cget("size") * scale),
+            weight=meta_font.cget("weight"),
+        )
+        self.speaker_label.configure(font=self._speaker_font)
+        self.speaker_label.tag_configure("speaker_meta", font=self._meta_font)
         if self._text is not None:
             self._text.configure(font=self._text_font)
             self._fit(self._text, self._text.winfo_width(), force=True)
@@ -1258,14 +1402,15 @@ class Bubble(ctk.CTkFrame):
             fg=fg,
             bg=bg,
             insertbackground=fg,
-            selectbackground=resolve("accent"),
-            selectforeground=fg,
+            selectbackground=resolve("selection_bg"),
+            selectforeground=resolve("selection_fg"),
         )
         tw.tag_configure("hover", foreground=resolve("text_hover"))
 
     def _set_appearance_mode(self, mode_string: str) -> None:
         super()._set_appearance_mode(mode_string)
         if hasattr(self, "body"):
+            self._reload_copy_icons()
             self._apply_bubble_theme()
 
     def _fill(self, tw: tk.Text, indices: list[int]) -> None:
@@ -1434,12 +1579,13 @@ class Bubble(ctk.CTkFrame):
         self._set_bubble_hover(False)
         self._editing_index = index
         self.edit_widget = tw
+        self._set_copy_visible(False)
         tw.configure(
             state="normal",
             insertwidth=2,
             insertbackground=resolve("text"),
-            selectbackground=resolve("accent"),
-            selectforeground=resolve("text"),
+            selectbackground=resolve("selection_bg"),
+            selectforeground=resolve("selection_fg"),
             cursor="xterm",
         )
         self._set_edit_insert(index, offset)
@@ -1536,7 +1682,7 @@ class ChatView(ctk.CTkFrame):
         self._vbar.configure(
             bg=resolve("surface"),
             troughcolor=background,
-            activebackground=resolve("accent"),
+            activebackground=resolve("secondary"),
             highlightthickness=0,
             borderwidth=0,
             elementborderwidth=0,
@@ -1592,19 +1738,6 @@ class ChatView(ctk.CTkFrame):
             else:
                 groups.append((name, [i]))
 
-        # Color each display name by the earliest speaker ID that currently has that name, so
-        # speakers sharing a name share a color and unrelated speakers keep theirs.
-        speaker_ids = list(speakers)
-        for b in bubbles:
-            sid = b.get("speaker", "")
-            if sid not in speaker_ids:
-                speaker_ids.append(sid)
-        name_color: dict[str, int] = {}
-        for i, sid in enumerate(speaker_ids):
-            name = speakers.get(sid, sid)
-            if name not in name_color:
-                name_color[name] = i
-
         if bubbles:
             first_sid = bubbles[0].get("speaker", "")
             left_name = speakers.get(first_sid, first_sid)
@@ -1615,12 +1748,10 @@ class ChatView(ctk.CTkFrame):
         self._bubbles = []
         self._bubble_for = {}
         for row, (name, indices) in enumerate(groups):
-            color_i = name_color.get(name, len(speaker_ids))
-            accent = speaker_color(color_i)
             left = name == left_name
-            widget = old.pop((tuple(indices), name, accent, left), None)
+            widget = old.pop((tuple(indices), name, left), None)
             if widget is None:
-                widget = Bubble(self._chat, self, indices, name, accent, left=left)
+                widget = Bubble(self._chat, self, indices, name, left=left)
             else:
                 widget.refresh()
             widget.grid(
@@ -1705,7 +1836,7 @@ class ChatView(ctk.CTkFrame):
         for index, bubble in enumerate(self._bubble_data):
             try:
                 end = float(bubble.get("end", 0.0))
-            except (TypeError, ValueError):
+            except TypeError, ValueError:
                 continue
             if seconds < end:
                 return index
@@ -1977,9 +2108,6 @@ class Scrubber(ctk.CTkFrame):
     """Playback controls driven by PlaybackManager. Seek callback fires once on drag release,
     whether playing or paused."""
 
-    SCRUBBER_HEIGHT = 36
-    BUTTON_SIZE = 24
-    STOP_WIDTH = 34
     TIME_LABEL_WIDTH = 96
     SPACING = 8
 
@@ -1994,7 +2122,7 @@ class Scrubber(ctk.CTkFrame):
         settings: SettingsStore | None = None,
     ) -> None:
         super().__init__(
-            parent, height=self.SCRUBBER_HEIGHT, corner_radius=0, fg_color=theme("background")
+            parent, height=SCRUBBER_HEIGHT, corner_radius=0, fg_color=theme("background")
         )
         self.grid_propagate(False)
 
@@ -2027,20 +2155,19 @@ class Scrubber(ctk.CTkFrame):
         controls = ctk.CTkFrame(self, fg_color="transparent", corner_radius=0)
         controls.grid(row=0, column=0, padx=(self.SPACING, self.SPACING), sticky="w")
 
-        icon_color = theme("primary")
-        icon_size = (self.BUTTON_SIZE, self.BUTTON_SIZE)
-        self.play_icon = load_icon("play-solid-full.png", icon_size, icon_color)
-        self.pause_icon = load_icon("pause-solid-full.png", icon_size, icon_color)
+        icon_color = theme("text")
+        self.play_icon = load_icon(ICON_ASSETS["play"], ICON_SIZES["transport"], icon_color)
+        self.pause_icon = load_icon(ICON_ASSETS["pause"], ICON_SIZES["transport"], icon_color)
 
         self.play_button = ctk.CTkButton(
             controls,
             text="",
             image=self.play_icon,
-            width=self.BUTTON_SIZE,
-            height=self.BUTTON_SIZE,
-            corner_radius=8,
+            width=TRANSPORT_BUTTON_SIZE,
+            height=TRANSPORT_BUTTON_SIZE,
+            corner_radius=RADIUS_CONTROL,
             fg_color="transparent",
-            hover_color=theme("background"),
+            hover_color=theme("control_hover"),
             text_color=icon_color,
             border_width=0,
             command=self._on_play_pause_click,
@@ -2052,7 +2179,7 @@ class Scrubber(ctk.CTkFrame):
             self,
             fg_color="transparent",
             corner_radius=0,
-            height=self.SCRUBBER_HEIGHT,
+            height=SCRUBBER_HEIGHT,
         )
         self._bar_frame.grid(row=0, column=1, sticky="nsew", padx=(0, self.SPACING))
         self._bar_frame.columnconfigure(0, weight=1)
@@ -2060,21 +2187,21 @@ class Scrubber(ctk.CTkFrame):
 
         self._bar = ctk.CTkProgressBar(
             self._bar_frame,
-            height=3,
-            corner_radius=4,
+            height=SCRUBBER_TRACK_HEIGHT,
+            corner_radius=SCRUBBER_TRACK_RADIUS,
             border_width=0,
             fg_color=theme("surface"),
-            progress_color=theme("accent"),
+            progress_color=theme("progress"),
         )
         self._bar.set(0)
         self._bar.grid(row=0, column=0, sticky="ew")
 
         self._playhead = ctk.CTkFrame(
             self._bar_frame,
-            width=2,
-            height=12,
-            corner_radius=1,
-            fg_color=theme("primary"),
+            width=SCRUBBER_PLAYHEAD_SIZE[0],
+            height=SCRUBBER_PLAYHEAD_SIZE[1],
+            corner_radius=SCRUBBER_PLAYHEAD_RADIUS,
+            fg_color=theme("playhead"),
         )
         self._playhead.place(relx=0.0, rely=0.5, anchor="center")
 
@@ -2087,6 +2214,7 @@ class Scrubber(ctk.CTkFrame):
         self._time_label = ctk.CTkLabel(
             self,
             text="00:00 / 00:00",
+            font=font("meta"),
             text_color=theme("text"),
             anchor="e",
         )

@@ -20,6 +20,15 @@ Local Tkinter/CustomTkinter transcription app for journalists: Whisper-base + Py
 - `config.py` must import nothing from `wordy` (cycle guard). It resolves `models/` and `src/wordy/app/assets/` relative to the package and defines `pick_device()`.
 - Default device is auto GPU (CUDA, then Apple MPS, then CPU); `--cpu` skips GPU. Models are loaded from `models/`, not downloaded at runtime.
 
+## Theme, Styling, and Assets
+
+- `src/wordy/app/theme.py` is the single source of truth for visual customization: palette and semantic colour tokens, typography, asset/icon paths, radii, spacing, and component sizing. UI modules must consume it (`theme("...")`, `resolve("...")`, `font("...")`, `ICON_ASSETS`, `ICON_SIZES`, and the exported size constants) instead of hardcoding hex colours, font families/sizes, asset filenames, or shared component dimensions. Change the look in `theme.py`, not in individual widgets.
+- Core palette values in `theme.py:LIGHT_PALETTE` mirror `STYLE.md`. Derived/semantic tokens (`rule`, `selection_bg`, `progress`, `playhead`, `tip_border`, etc.) are built in `_tokens()`; add a semantic token there before using it. Dark mode currently mirrors light mode (`DARK_PALETTE = dict(LIGHT_PALETTE)`) because no dark palette has been designed. Never introduce pure white/black; the guide forbids them.
+- Typography lives in three tables in `theme.py`: `_FONT_FILES` (bundled TTF registration), `_FONT_FAMILIES` (role → family/fallback/weight), and `FONT_SIZE_PRESETS` (role sizes for small/medium/large). `App` calls `theme.init_fonts()` after the Tk root exists; `set_text_size()` reconfigures the shared `CTkFont` objects in place so widgets update live. Use `font("body")`, `font("speaker")`, `font("meta")`, etc. When adding or changing a role, update all three tables and verify registration; the fallback is Georgia. Do not create standalone `CTkFont` objects in UI modules unless they are `tk.Text` fonts derived from a role (as in `Bubble`).
+- Bundled assets live under `src/wordy/app/assets/` and are declared in `theme.py` (`ICON_ASSETS`, `WORDMARK_ASSET`, `APP_ICON_ASSET`). Mono icons are recoloured from their alpha channel by `utils.load_icon` / `utils.load_photo_icon`; full-colour art (the wordmark) uses `utils.load_image`. When adding or swapping an icon, add/move its file under `assets/` and register it in `theme.py`—do not hardcode paths or sizes in widgets. Used brand SVGs and their PNG renders live together; unused concept SVGs remain under the ignored `brand/` directory (see `STYLE.md` §8).
+- Reusable visual tunables belong in `theme.py` (for example `TIP_WIDTH`, `TIP_PADDING`, `TIP_MARGIN`, `COPY_BUTTON_SIZE`, `COPY_BUTTON_INSET`, `COPY_HEADER_RESERVE`, `SCRUBBER_*`, `TRANSPORT_BUTTON_SIZE`). Avoid reintroducing local styled constants such as old `TipPopup.WIDTH`/`PADDING`/`DISMISS_ICON` or `Scrubber.BUTTON_SIZE`.
+- `STYLE.md` is the design authority for brand voice, palette ratios, typography rules, iconography, and tactile paper styling. After style-related changes, verify the landing screen, bubbles, scrubber/status bar, settings, and tips at each text-size preset.
+
 ## First-Run Help Tips (Coach Marks)
 
 The tour is data-driven. `src/wordy/app/help_tips.py` owns tip content (`TIPS`), anchor resolution (`ANCHORS`), trigger names (`TRIGGERS`), completion actions (`ACTIONS`), dismissed-tip persistence, and `TipManager`; `src/wordy/app/tip_popup.py:TipPopup` renders the floating card. `App.__init__` creates `self.tips` before building the screens; all tip code runs on the Tk thread.
@@ -72,8 +81,8 @@ TipSpec(
 - `uv run main --tour` — ignore saved state for this run; each trigger replays its tips (including transcript tips each time another file finishes). Dismissing still marks tips seen.
 - `uv run main --reset-tips --tour --open sample/call-audio.mp3` — skip the file dialog to iterate on `transcript_ready` tips. With `--open`, the `launch` tip may be skipped because the app is already busy by the time it fires.
 - Manual reset: delete `help_tips.json`, or remove a single tip's id from `"seen"` to replay just that tip. There is no in-app reset UI.
-- Visual tuning: `TipPopup.WIDTH`, `PADDING`, and `MARGIN` in `tip_popup.py` control the card; colors come from `theme.py`, and fonts come from `FONT_BODY` / `FONT_STATUS` (so text-size settings apply live). `SHOW_DELAY_MS` in `TipManager` controls the show delay.
-- The dismiss control uses `TipPopup.DISMISS_ICON` at `ICON_SIZE` (16×16 px), loaded via `utils.load_photo_icon`. It is a plain `tk.Label` acting as a button because `CTkButton` enforces a larger minimum size; keep the exact 16×16 footprint if you swap the icon.
+- Visual tuning: card width, padding, margin, and gaps come from `TIP_WIDTH`, `TIP_PADDING`, `TIP_MARGIN`, `TIP_TITLE_GAP`, and `TIP_ICON_GAP` in `theme.py`; colors come from `theme.py`; title/body fonts are `font("ui_strong")` / `font("body")` (so text-size settings apply live). `SHOW_DELAY_MS` in `TipManager` controls the show delay.
+- The dismiss control uses `ICON_ASSETS["dismiss"]` at `ICON_SIZES["compact"]` (16×16 px), loaded via `utils.load_photo_icon`. It is a plain `tk.Label` acting as a button because `CTkButton` enforces a larger minimum size; keep the exact 16×16 footprint if you swap the icon.
 
 ## Implementation vs. design.md
 
@@ -86,7 +95,7 @@ TipSpec(
 
 ## Gotchas
 
-- `config.asset()` is the way to resolve bundled assets (`src/wordy/app/assets/`). Fonts are currently stubbed to system `Arial` in `app.py:init_fonts`; bundled font files remain under `app/assets/fonts/` for future custom font loading.
+- `config.asset()` is the way to resolve bundled assets (`src/wordy/app/assets/`). Bundled fonts are registered from `src/wordy/app/assets/fonts/` by `theme.py`; only if native registration is unavailable does typography fall back to Georgia. Do not reintroduce Arial or add font paths outside `theme.py`.
 - Session JSON shape: `source`, `sample_rate`, `duration`, `speakers` (`pyannote_id -> display_name`), `bubbles` (`speaker`, `start`, `end`, `text`, `words`, `edited`).
 - Edits are committed and dirty sessions flushed on file switch and quit; preserve that when changing UI flows.
 

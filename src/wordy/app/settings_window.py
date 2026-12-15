@@ -6,9 +6,17 @@ from tkinter import messagebox
 
 import customtkinter as ctk
 
-from wordy.app.theme import theme
+from wordy.app.theme import (
+    HAIRLINE_WIDTH,
+    ICON_ASSETS,
+    ICON_SIZES,
+    RADIUS_CONTROL,
+    font,
+    theme,
+)
 from wordy.playback import output_device_choices
 from wordy.settings import PAGES, SETTINGS, Setting, SettingsStore
+from wordy.utils import load_icon
 
 
 class SettingsWindow(ctk.CTkToplevel):
@@ -35,11 +43,6 @@ class SettingsWindow(ctk.CTkToplevel):
         self.columnconfigure(1, weight=1)
         self.rowconfigure(0, weight=1)
 
-        self._header_font = ctk.CTkFont(family="Arial", size=20, weight="bold")
-        self._name_font = ctk.CTkFont(family="Arial", size=14, weight="bold")
-        self._description_font = ctk.CTkFont(family="Arial", size=12)
-        self._nav_font = ctk.CTkFont(family="Arial", size=14)
-
         self._build_sidebar()
         self._build_content()
 
@@ -55,19 +58,30 @@ class SettingsWindow(ctk.CTkToplevel):
         sidebar.grid(row=0, column=0, sticky="nsew")
         sidebar.columnconfigure(0, weight=1)
 
-        heading = ctk.CTkLabel(
-            sidebar, text="Settings", font=self._header_font, anchor="w", text_color=theme("text")
-        )
-        heading.grid(row=0, column=0, sticky="ew", padx=16, pady=(16, 12))
+        header = ctk.CTkFrame(sidebar, fg_color="transparent")
+        header.grid(row=0, column=0, sticky="ew", padx=16, pady=(16, 12))
+        ctk.CTkLabel(
+            header,
+            text="",
+            image=load_icon(ICON_ASSETS["settings"], ICON_SIZES["inline"], theme("text")),
+            fg_color="transparent",
+        ).pack(side="left", padx=(0, 8))
+        ctk.CTkLabel(
+            header,
+            text="Settings",
+            font=font("heading"),
+            anchor="w",
+            text_color=theme("text"),
+        ).pack(side="left")
 
         for row, page in enumerate(PAGES, start=1):
             button = ctk.CTkButton(
                 sidebar,
                 text=page.title,
-                font=self._nav_font,
+                font=font("ui"),
                 anchor="w",
                 height=34,
-                corner_radius=6,
+                corner_radius=RADIUS_CONTROL,
                 fg_color="transparent",
                 hover_color=theme("background"),
                 text_color=theme("text"),
@@ -83,7 +97,7 @@ class SettingsWindow(ctk.CTkToplevel):
             fg_color=theme("background"),
             scrollbar_fg_color=theme("background"),
             scrollbar_button_color=theme("surface"),
-            scrollbar_button_hover_color=theme("accent"),
+            scrollbar_button_hover_color=theme("secondary"),
         )
         self._body.grid(row=0, column=1, sticky="nsew")
         self._body.columnconfigure(0, weight=1)
@@ -112,7 +126,7 @@ class SettingsWindow(ctk.CTkToplevel):
         heading = ctk.CTkLabel(
             content,
             text=page.title,
-            font=self._header_font,
+            font=font("heading"),
             anchor="w",
             text_color=theme("text"),
         )
@@ -123,13 +137,22 @@ class SettingsWindow(ctk.CTkToplevel):
             empty = ctk.CTkLabel(
                 content,
                 text="No settings on this page.",
-                font=self._description_font,
+                font=font("body"),
                 text_color=theme("secondary"),
                 anchor="w",
             )
             empty.grid(row=1, column=0, columnspan=2, sticky="ew", padx=24, pady=8)
-        for row, setting in enumerate(page_settings, start=1):
+        for index, setting in enumerate(page_settings):
+            row = 1 + index * 2
             self._build_setting_row(content, row, setting)
+            if index < len(page_settings) - 1:
+                rule = ctk.CTkFrame(
+                    content,
+                    height=HAIRLINE_WIDTH,
+                    corner_radius=0,
+                    fg_color=theme("rule"),
+                )
+                rule.grid(row=row + 1, column=0, columnspan=2, sticky="ew", padx=24)
 
     def _build_setting_row(self, parent, row: int, setting: Setting) -> None:
         labels = ctk.CTkFrame(parent, fg_color="transparent")
@@ -139,7 +162,7 @@ class SettingsWindow(ctk.CTkToplevel):
         name = ctk.CTkLabel(
             labels,
             text=setting.label,
-            font=self._name_font,
+            font=font("ui_strong"),
             text_color=theme("text"),
             anchor="w",
             justify="left",
@@ -149,7 +172,7 @@ class SettingsWindow(ctk.CTkToplevel):
         description = ctk.CTkLabel(
             labels,
             text=setting.description,
-            font=self._description_font,
+            font=font("body"),
             text_color=theme("secondary"),
             anchor="w",
             justify="left",
@@ -177,8 +200,8 @@ class SettingsWindow(ctk.CTkToplevel):
                 variable=variable,
                 fg_color=theme("surface"),
                 progress_color=theme("accent"),
-                button_color=theme("primary"),
-                button_hover_color=theme("secondary"),
+                button_color=theme("text"),
+                button_hover_color=theme("text"),
                 command=lambda s=setting, var=variable: self._change_setting(s, var.get()),
             )
 
@@ -198,7 +221,8 @@ class SettingsWindow(ctk.CTkToplevel):
             values=list(value_to_label.values()),
             variable=variable,
             width=180,
-            font=self._nav_font,
+            corner_radius=RADIUS_CONTROL,
+            font=font("ui"),
             fg_color=theme("surface"),
             button_color=theme("accent"),
             button_hover_color=theme("background"),
@@ -206,7 +230,7 @@ class SettingsWindow(ctk.CTkToplevel):
             dropdown_fg_color=theme("surface"),
             dropdown_hover_color=theme("accent"),
             dropdown_text_color=theme("text"),
-            dropdown_font=self._nav_font,
+            dropdown_font=font("ui"),
             command=lambda label, s=setting, mapping=label_to_value: self._change_setting(
                 s, mapping[label]
             ),

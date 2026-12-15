@@ -44,7 +44,7 @@ def _load_image(name: str, color: str) -> Image.Image:
 
 
 def load_icon(
-    name: str, size: tuple[int, int], color: str | tuple[str, str] = "#FFFFFF"
+    name: str, size: tuple[int, int], color: str | tuple[str, str]
 ) -> ctk.CTkImage:
     light_color, dark_color = (color, color) if isinstance(color, str) else color
     return ctk.CTkImage(
@@ -54,8 +54,12 @@ def load_icon(
     )
 
 
-def load_photo_icon(
-    name: str, size: tuple[int, int], color: str = "#FFFFFF"
-) -> ImageTk.PhotoImage:
+def load_image(name: str, size: tuple[int, int]) -> ctk.CTkImage:
+    """Load a bundled image while keeping its original colors."""
+    image = Image.open(asset(name)).convert("RGBA")
+    return ctk.CTkImage(light_image=image, dark_image=image.copy(), size=size)
+
+
+def load_photo_icon(name: str, size: tuple[int, int], color: str) -> ImageTk.PhotoImage:
     image = _load_image(name, color).resize(size, Image.Resampling.LANCZOS)
     return ImageTk.PhotoImage(image)

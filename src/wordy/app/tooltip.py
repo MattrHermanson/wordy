@@ -2,15 +2,17 @@
 
 import tkinter as tk
 
-from wordy.app.theme import resolve
+from wordy.app.theme import (
+    TOOLTIP_DELAY_MS,
+    TOOLTIP_OFFSET_Y,
+    TOOLTIP_PADDING,
+    TOOLTIP_PADDING_Y,
+    resolve,
+)
 
 
 class HoverTooltip:
     """Show a themed hint below a widget after a short hover delay."""
-
-    DELAY_MS = 450
-    PADDING = 6
-    OFFSET_Y = 4
 
     def __init__(self, widget: tk.Widget, text: str, *, font=None) -> None:
         self.widget = widget
@@ -25,7 +27,7 @@ class HoverTooltip:
 
     def _on_enter(self, _event=None) -> None:
         if self._job is None and self._window is None:
-            self._job = self.widget.after(self.DELAY_MS, self._show)
+            self._job = self.widget.after(TOOLTIP_DELAY_MS, self._show)
 
     def _on_leave(self, _event=None) -> None:
         self.hide()
@@ -57,7 +59,7 @@ class HoverTooltip:
             if not self.widget.winfo_exists() or not self.widget.winfo_ismapped():
                 return
             x = self.widget.winfo_rootx()
-            y = self.widget.winfo_rooty() + self.widget.winfo_height() + self.OFFSET_Y
+            y = self.widget.winfo_rooty() + self.widget.winfo_height() + TOOLTIP_OFFSET_Y
             window = tk.Toplevel(self.widget)
             window.withdraw()
             window.overrideredirect(True)
@@ -71,8 +73,8 @@ class HoverTooltip:
                 font=self.font,
                 bg=resolve("primary"),
                 fg=resolve("background"),
-                padx=self.PADDING,
-                pady=4,
+                padx=TOOLTIP_PADDING,
+                pady=TOOLTIP_PADDING_Y,
                 bd=0,
             ).pack()
             window.update_idletasks()

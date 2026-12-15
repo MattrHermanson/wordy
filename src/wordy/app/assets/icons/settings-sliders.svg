@@ -1,0 +1,11 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" width="24" height="24" fill="none">
+  <!-- Wordy UI Icon: Settings (Analog field-recorder calibration faders) -->
+  <g stroke="#1A0A08" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round">
+    <path d="M3.5 6H8.25M11.75 6H20.5" />
+    <rect x="8.25" y="3.75" width="3.5" height="4.5" rx="1" />
+    <path d="M3.5 12H13.75M17.25 12H20.5" />
+    <rect x="13.75" y="9.75" width="3.5" height="4.5" rx="1" />
+    <path d="M3.5 18H6.75M10.25 18H20.5" />
+    <rect x="6.75" y="15.75" width="3.5" height="4.5" rx="1" />
+  </g>
+</svg>

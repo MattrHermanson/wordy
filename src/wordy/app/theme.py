@@ -1,6 +1,26 @@
-"""UI color themes. Palette values come from the style guide in AGENTS.md."""
+"""Single source of truth for Wordy's visual customization.
+
+Palette, semantic colour tokens, typography, icons, radii, and component sizing live here.
+Other modules should consume these values instead of defining their own colours, fonts, or
+asset names. Values follow STYLE.md.
+"""
+
+from __future__ import annotations
+
+import ctypes
+import ctypes.util
+import os
+import sys
+import tkinter.font as tkfont
+from pathlib import Path
 
 import customtkinter as ctk
+
+from wordy.config import asset
+
+# ---------------------------------------------------------------------------
+# Colour
+# ---------------------------------------------------------------------------
 
 LIGHT_PALETTE = {
     "primary": "#95271D",
@@ -15,8 +35,8 @@ LIGHT_PALETTE = {
 # is designed; widgets already pick the active mode's color.
 DARK_PALETTE = dict(LIGHT_PALETTE)
 
-# Speaker accents rotate through palette roles so renaming never changes a speaker's color.
-SPEAKER_ROLES = ("primary", "accent", "secondary", "text")
+# One ink for every speaker label, regardless of speaker order.
+SPEAKER_COLOR = "primary"
 
 
 def _mix(color_a: str, color_b: str, ratio: float) -> str:
@@ -29,13 +49,22 @@ def _mix(color_a: str, color_b: str, ratio: float) -> str:
 
 def _tokens(palette: dict[str, str]) -> dict[str, str]:
     tokens = dict(palette)
-    tokens.setdefault("text_hover", _mix(tokens["text"], tokens["background"], 0.4))
+    tokens["text_hover"] = _mix(tokens["text"], tokens["background"], 0.4)
+    tokens["surface_hover"] = _mix(tokens["surface"], tokens["text"], 0.08)
+    tokens["rule"] = _mix(tokens["text"], tokens["background"], 0.14)
+    tokens["rule_on_surface"] = _mix(tokens["text"], tokens["surface"], 0.14)
+    tokens["selection_bg"] = tokens["primary"]
+    tokens["selection_fg"] = tokens["background"]
+    tokens["progress"] = tokens["primary"]
+    tokens["playhead"] = tokens["accent"]
+    tokens["control_hover"] = tokens["surface"]
+    tokens["tip_border"] = tokens["rule_on_surface"]
+    tokens["speaker_hover"] = _mix(tokens[SPEAKER_COLOR], tokens["background"], 0.35)
     return tokens
 
 
 LIGHT = _tokens(LIGHT_PALETTE)
 DARK = _tokens(DARK_PALETTE)
-PALETTES = {"light": LIGHT, "dark": DARK}
 
 
 def theme(name: str) -> tuple[str, str]:
@@ -49,6 +78,177 @@ def resolve(name: str) -> str:
     return palette[name]
 
 
-def speaker_color(index: int) -> tuple[str, str]:
-    """Return a (light, dark) accent pair for the speaker at `index`, cycling as needed."""
-    return theme(SPEAKER_ROLES[index % len(SPEAKER_ROLES)])
+# ---------------------------------------------------------------------------
+# Assets
+# ---------------------------------------------------------------------------
+
+APP_ICON_ASSET = "app-icon-press-seal.png"
+WORDMARK_ASSET = "wordmark-record-period.png"
+ICON_ASSETS = {
+    "copy": "copy-regular-full.png",
+    "play": "icons/play.png",
+    "pause": "icons/pause.png",
+    "dismiss": "icons/dismiss.png",
+    "open_file": "icons/open-audio-file.png",
+    "offline_seal": "icons/offline-seal.png",
+    "settings": "icons/settings-sliders.png",
+}
+
+# ---------------------------------------------------------------------------
+# Shape, spacing, and component sizing
+# ---------------------------------------------------------------------------
+
+RADIUS_CONTROL = 8
+RADIUS_CARD = 10
+HAIRLINE_WIDTH = 1
+
+WORDMARK_SIZE = (220, 65)
+ICON_SIZES = {
+    "compact": (16, 16),
+    "inline": (20, 20),
+    "transport": (24, 24),
+}
+
+TIP_WIDTH = 288
+TIP_PADDING = 14
+TIP_MARGIN = 8
+TIP_TITLE_GAP = 4
+TIP_ICON_GAP = 8
+
+TOOLTIP_DELAY_MS = 450
+TOOLTIP_PADDING = 6
+TOOLTIP_PADDING_Y = 4
+TOOLTIP_OFFSET_Y = 4
+
+TRANSPORT_BUTTON_SIZE = 36
+SCRUBBER_HEIGHT = 48
+
+COPY_BUTTON_SIZE = 24
+COPY_BUTTON_INSET = 6
+COPY_HEADER_RESERVE = COPY_BUTTON_SIZE + COPY_BUTTON_INSET + 8
+
+STATUS_BAR_PROGRESS_HEIGHT = 10
+SCRUBBER_TRACK_HEIGHT = 3
+SCRUBBER_TRACK_RADIUS = 2
+SCRUBBER_PLAYHEAD_SIZE = (4, 14)
+SCRUBBER_PLAYHEAD_RADIUS = 2
+
+# ---------------------------------------------------------------------------
+# Typography
+# ---------------------------------------------------------------------------
+
+_FONTS_DIR = "fonts"
+_FONT_FILES = (
+    "DM_Serif_Display/DMSerifDisplay-Regular.ttf",
+    "Newsreader/static/Newsreader_14pt-Regular.ttf",
+    "Newsreader/static/Newsreader_14pt-SemiBold.ttf",
+    "Newsreader/static/Newsreader_9pt-SemiBold.ttf",
+)
+
+# role -> (registered family, fallback family, weight)
+_FONT_FAMILIES = {
+    "heading": ("DM Serif Display", "Georgia", "normal"),
+    "speaker": ("DM Serif Display", "Georgia", "normal"),
+    "body": ("Newsreader 14pt", "Georgia", "normal"),
+    "ui": ("Newsreader 14pt", "Georgia", "normal"),
+    "ui_strong": ("Newsreader 14pt", "Georgia", "bold"),
+    "meta": ("Newsreader 9pt", "Georgia", "normal"),
+}
+
+FONT_SIZE_PRESETS = {
+    "small": {"heading": 22, "speaker": 14, "body": 14, "ui": 14, "ui_strong": 14, "meta": 11},
+    "medium": {"heading": 26, "speaker": 16, "body": 16, "ui": 15, "ui_strong": 15, "meta": 12},
+    "large": {"heading": 30, "speaker": 18, "body": 18, "ui": 17, "ui_strong": 17, "meta": 13},
+}
+
+_FONTS: dict[str, ctk.CTkFont] = {}
+_FONTS_REGISTERED = False
+
+
+def _register_font_file(path: Path) -> bool:
+    """Register one font file for the current process only."""
+    try:
+        if sys.platform == "darwin":
+            cf = ctypes.CDLL(
+                "/System/Library/Frameworks/CoreFoundation.framework/CoreFoundation"
+            )
+            ct = ctypes.CDLL("/System/Library/Frameworks/CoreText.framework/CoreText")
+            cf.CFURLCreateFromFileSystemRepresentation.argtypes = [
+                ctypes.c_void_p,
+                ctypes.c_char_p,
+                ctypes.c_long,
+                ctypes.c_bool,
+            ]
+            cf.CFURLCreateFromFileSystemRepresentation.restype = ctypes.c_void_p
+            cf.CFRelease.argtypes = [ctypes.c_void_p]
+            ct.CTFontManagerRegisterFontsForURL.argtypes = [
+                ctypes.c_void_p,
+                ctypes.c_int,
+                ctypes.c_void_p,
+            ]
+            ct.CTFontManagerRegisterFontsForURL.restype = ctypes.c_bool
+            data = os.fsencode(str(path))
+            url = cf.CFURLCreateFromFileSystemRepresentation(None, data, len(data), False)
+            if not url:
+                return False
+            try:
+                return bool(ct.CTFontManagerRegisterFontsForURL(url, 1, None))
+            finally:
+                cf.CFRelease(url)
+        if sys.platform == "win32":
+            from ctypes import wintypes
+
+            gdi = ctypes.WinDLL("gdi32")
+            gdi.AddFontResourceExW.argtypes = [
+                wintypes.LPCWSTR,
+                wintypes.DWORD,
+                ctypes.c_void_p,
+            ]
+            gdi.AddFontResourceExW.restype = ctypes.c_int
+            return bool(gdi.AddFontResourceExW(str(path), 0x10, None))
+        library = ctypes.util.find_library("fontconfig")
+        if not library:
+            return False
+        fc = ctypes.CDLL(library)
+        fc.FcConfigGetCurrent.restype = ctypes.c_void_p
+        fc.FcConfigAppFontAddFile.argtypes = [ctypes.c_void_p, ctypes.c_char_p]
+        fc.FcConfigAppFontAddFile.restype = ctypes.c_int
+        return bool(fc.FcConfigAppFontAddFile(fc.FcConfigGetCurrent(), os.fsencode(path)))
+    except (OSError, AttributeError):
+        return False
+
+
+def _register_fonts() -> None:
+    global _FONTS_REGISTERED
+    if _FONTS_REGISTERED:
+        return
+    for relative in _FONT_FILES:
+        _register_font_file(asset(str(Path(_FONTS_DIR) / relative)))
+    _FONTS_REGISTERED = True
+
+
+def init_fonts(text_size: str = "medium") -> None:
+    """Register bundled fonts and create the shared role fonts. Call once after Tk exists."""
+    _register_fonts()
+    available = set(tkfont.families())
+    default_family = tkfont.nametofont("TkDefaultFont").cget("family")
+    sizes = FONT_SIZE_PRESETS.get(text_size, FONT_SIZE_PRESETS["medium"])
+    for role, (family, fallback, weight) in _FONT_FAMILIES.items():
+        resolved = family if family in available else fallback
+        if resolved not in available:
+            resolved = default_family
+        _FONTS[role] = ctk.CTkFont(family=resolved, size=sizes[role], weight=weight)
+
+
+def set_text_size(text_size: str) -> None:
+    """Resize the shared role fonts so every widget using them updates in place."""
+    sizes = FONT_SIZE_PRESETS.get(text_size, FONT_SIZE_PRESETS["medium"])
+    for role, font in _FONTS.items():
+        font.configure(size=sizes[role])
+
+
+def font(role: str) -> ctk.CTkFont:
+    """Return the shared CTkFont for a typography role."""
+    if role not in _FONTS:
+        raise RuntimeError("Call theme.init_fonts() after creating the Tk root first")
+    return _FONTS[role]
