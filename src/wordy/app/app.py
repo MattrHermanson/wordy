@@ -29,7 +29,7 @@ from wordy.app.help_tips import TipManager
 from wordy.app.settings_window import SettingsWindow
 from wordy.app.theme import _mix, resolve, speaker_color, theme
 from wordy.audio_io import load_audio
-from wordy.config import SAMPLE_RATE, pick_device
+from wordy.config import SAMPLE_RATE, asset, pick_device
 from wordy.export import ExportManager
 from wordy.playback import PlaybackManager
 from wordy.session import SessionManager
@@ -77,6 +77,9 @@ class App(tk.Tk):
         force_tour: bool = False,
     ) -> None:
         super().__init__()
+        # Keep a reference: Tk does not own the PhotoImage and it would disappear if collected.
+        self._app_icon = tk.PhotoImage(file=str(asset("app-icon-press-seal.png")))
+        self.iconphoto(True, self._app_icon)
         self.settings = SettingsStore.load()
         ctk.set_appearance_mode(self.settings.get("appearance_mode"))
         self._apply_theme()

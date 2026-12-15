@@ -18,4 +18,6 @@ dist/
 .env.*
 
 test/*
+brand/*
+STYLE.md
 design.md
