@@ -28,7 +28,7 @@ from wordy.app.help_tips import TipManager
 from wordy.app.settings_window import SettingsWindow
 from wordy.app.theme import _mix, resolve, speaker_color, theme
 from wordy.audio_io import load_audio
-from wordy.config import ICON_SIZE, SAMPLE_RATE, pick_device
+from wordy.config import SAMPLE_RATE, pick_device
 from wordy.export import ExportManager
 from wordy.playback import PlaybackManager
 from wordy.session import SessionManager
@@ -1881,7 +1881,7 @@ class Scrubber(ctk.CTkFrame):
     whether playing or paused."""
 
     SCRUBBER_HEIGHT = 36
-    BUTTON_WIDTH = 38
+    BUTTON_SIZE = 24
     STOP_WIDTH = 34
     TIME_LABEL_WIDTH = 96
     SPACING = 8
@@ -1924,20 +1924,22 @@ class Scrubber(ctk.CTkFrame):
         controls = ctk.CTkFrame(self, fg_color="transparent", corner_radius=0)
         controls.grid(row=0, column=0, padx=(self.SPACING, self.SPACING), sticky="w")
 
-        icon_color = theme("background")
-        self.play_icon = load_icon("play-solid-full.png", ICON_SIZE, icon_color)
-        self.pause_icon = load_icon("pause-solid-full.png", ICON_SIZE, icon_color)
+        icon_color = theme("primary")
+        icon_size = (self.BUTTON_SIZE, self.BUTTON_SIZE)
+        self.play_icon = load_icon("play-solid-full.png", icon_size, icon_color)
+        self.pause_icon = load_icon("pause-solid-full.png", icon_size, icon_color)
 
         self.play_button = ctk.CTkButton(
             controls,
             text="",
             image=self.play_icon,
-            width=self.BUTTON_WIDTH,
-            height=self.SCRUBBER_HEIGHT - 4,
+            width=self.BUTTON_SIZE,
+            height=self.BUTTON_SIZE,
             corner_radius=8,
-            fg_color=theme("primary"),
-            hover_color=theme("secondary"),
+            fg_color="transparent",
+            hover_color=theme("background"),
             text_color=icon_color,
+            border_width=0,
             command=self._on_play_pause_click,
         )
         self.play_button.pack(side="left")

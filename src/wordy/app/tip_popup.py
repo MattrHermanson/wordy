@@ -79,7 +79,10 @@ class TipPopup(ctk.CTkFrame):
         )
         self._body_label.pack(fill="x", padx=self.PADDING, pady=(0, self.PADDING))
 
-        self._dismiss_icon = load_photo_icon(self.DISMISS_ICON, ICON_SIZE, resolve("background"))
+        self._dismiss_icon = load_photo_icon(self.DISMISS_ICON, ICON_SIZE, resolve("primary"))
+        self._dismiss_hover_icon = load_photo_icon(
+            self.DISMISS_ICON, ICON_SIZE, resolve("secondary")
+        )
         # A plain Label gives exact pixel dimensions; CTkButton enforces a larger minimum size.
         self._button = tk.Label(
             self,
@@ -90,12 +93,16 @@ class TipPopup(ctk.CTkFrame):
             highlightthickness=0,
             padx=0,
             pady=0,
-            bg=resolve("primary"),
+            bg=resolve("surface"),
             cursor="hand2",
         )
         self._button.bind("<Button-1>", self._on_dismiss_click)
-        self._button.bind("<Enter>", lambda _event: self._button.configure(bg=resolve("secondary")))
-        self._button.bind("<Leave>", lambda _event: self._button.configure(bg=resolve("primary")))
+        self._button.bind(
+            "<Enter>", lambda _event: self._button.configure(image=self._dismiss_hover_icon)
+        )
+        self._button.bind(
+            "<Leave>", lambda _event: self._button.configure(image=self._dismiss_icon)
+        )
         self._button.place(relx=1.0, x=-self.PADDING, y=self.PADDING, anchor="ne")
 
         self.bind("<Configure>", self._on_configure, add="+")
