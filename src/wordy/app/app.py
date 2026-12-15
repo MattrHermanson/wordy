@@ -54,15 +54,16 @@ FONT_SIZE_PRESETS = {
 
 
 def init_fonts(text_size: str = "medium") -> None:
-    # TODO: load bundled custom fonts here in the future.
-    family = "Arial"
+    available = set(tkfont.families())
+    body_family = "Newsreader" if "Newsreader" in available else "Georgia"
+    display_family = "DM Serif Display" if "DM Serif Display" in available else "Georgia"
     sizes = FONT_SIZE_PRESETS.get(text_size, FONT_SIZE_PRESETS["medium"])
 
     global FONT_BUTTON, FONT_STATUS, FONT_BODY, FONT_SPEAKER
-    FONT_BUTTON = ctk.CTkFont(family=family, size=sizes["button"])
-    FONT_STATUS = ctk.CTkFont(family=family, size=sizes["status"])
-    FONT_BODY = ctk.CTkFont(family=family, size=sizes["body"])
-    FONT_SPEAKER = ctk.CTkFont(family=family, size=sizes["speaker"], weight="bold")
+    FONT_BUTTON = ctk.CTkFont(family="Arial", size=sizes["button"])
+    FONT_STATUS = ctk.CTkFont(family=display_family, size=sizes["status"])
+    FONT_BODY = ctk.CTkFont(family=body_family, size=sizes["body"], weight="normal")
+    FONT_SPEAKER = ctk.CTkFont(family=display_family, size=sizes["speaker"], weight="normal")
 
 
 class App(tk.Tk):
