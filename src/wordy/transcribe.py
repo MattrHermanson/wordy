@@ -11,14 +11,13 @@ from transformers.utils import logging as hf_logging
 from wordy.config import DIARIZATION_DIR, MODEL_DIR, SAMPLE_RATE
 
 hf_logging.set_verbosity_error()
+hf_logging.disable_progress_bar()
 
 CHUNK_S = 30
 STRIDE_S = 5
 
 
-def transcribe(
-    sample, device, on_stage_status=None, on_progress=None, batch_size: int = 8
-) -> dict:
+def transcribe(sample, device, on_stage_status=None, on_progress=None, batch_size: int = 8) -> dict:
     """on_progress(stage, fraction): stage in {"transcribe", "diarize"}, fraction in 0..1."""
 
     def stage(name, status):

@@ -5,9 +5,7 @@
 # 2. UI style needs reword
 # 3. What is progress time for, pretty useless rn.
 # 4. Better progress bar interpolation
-# 5. Menu bar settings and settings page.
-# 6. Ability to rerun transcription
-# 7. Move settings to Apple sub menu instead of having its own thing in the menu bar
+# 5. Ability to rerun transcription
 
 import os
 import queue
@@ -29,6 +27,7 @@ from wordy.playback import PlaybackManager
 from wordy.session import SessionManager
 from wordy.settings import SettingsStore
 from wordy.settings_window import SettingsWindow
+from wordy.theme import resolve, speaker_color, theme
 from wordy.utils import load_icon
 
 STAGES = ["decode", "transcribe", "diarize", "ready"]
@@ -82,6 +81,8 @@ class App(tk.Tk):
         super().__init__()
         self.settings = SettingsStore.load()
         ctk.set_appearance_mode(self.settings.get("appearance_mode"))
+        self._apply_theme()
+        ctk.AppearanceModeTracker.add(self._apply_theme, self)
         init_fonts(self.settings.get("text_size"))
         self.title("Wordy")
         self.geometry("800x600")
@@ -117,6 +118,9 @@ class App(tk.Tk):
         self._render_stages()
         self.protocol("WM_DELETE_WINDOW", self.on_quit)
         self._tick_job = self.after(100, self._tick)
+
+    def _apply_theme(self, _mode_string=None) -> None:
+        self.configure(bg=resolve("background"))
 
     def _bind_settings(self) -> None:
         """Connect settings with live effects to the running app. Settings read directly where
@@ -496,26 +500,31 @@ class App(tk.Tk):
                 pass
         if self.session is not None and self.session.is_dirty():
             self.session.flush()
+        ctk.AppearanceModeTracker.remove(self._apply_theme)
         self.destroy()
 
 
-class NoFileScreen(tk.Frame):
+class NoFileScreen(ctk.CTkFrame):
     def __init__(self, parent, open_callback) -> None:
-        super().__init__(parent)
-        self.landing_button = tk.Button(
+        super().__init__(parent, fg_color=theme("background"), corner_radius=0)
+        self.landing_button = ctk.CTkButton(
             self,
             text="Open File",
             command=open_callback,
             font=FONT_BUTTON,
-            padx=40,
-            pady=20,
+            width=128,
+            height=48,
+            corner_radius=8,
+            fg_color=theme("primary"),
+            hover_color=theme("secondary"),
+            text_color=theme("background"),
         )
         self.landing_button.pack(expand=True)
 
 
-class MainScreen(tk.Frame):
+class MainScreen(ctk.CTkFrame):
     def __init__(self, parent, app: App) -> None:
-        super().__init__(parent)
+        super().__init__(parent, fg_color=theme("background"), corner_radius=0)
         self.status = StatusBar(self)
         self.chat = ChatView(self, settings=app.settings, on_playback_started=app.on_chat_playback)
         self.scrubber = Scrubber(
@@ -550,9 +559,9 @@ class StatusBar(ctk.CTkFrame):
     ETA_WIDTH = 100
     TEXT_PAD = 6  # slack so truncated text never touches the cell edge
 
-    PROGRESS_COLOR = "white"
-    ERROR_COLOR = "#e5484d"
-    TRACK_COLOR = ("gray75", "gray30")  # (light mode, dark mode)
+    PROGRESS_COLOR = theme("accent")
+    ERROR_COLOR = theme("primary")
+    TRACK_COLOR = theme("background")  # (light mode, dark mode)
 
     _STAGE_INDEX = {
         "decode": 0,
@@ -573,7 +582,7 @@ class StatusBar(ctk.CTkFrame):
     _started_at: float | None
 
     def __init__(self, parent):
-        super().__init__(parent, corner_radius=0)
+        super().__init__(parent, corner_radius=0, fg_color=theme("surface"))
         self._reset_state()
         self._create_widgets()
         self._refresh()
@@ -594,7 +603,12 @@ class StatusBar(ctk.CTkFrame):
 
     def _create_widgets(self) -> None:
         self._file_label = ctk.CTkLabel(
-            self, text="", width=self.FILE_COL_WIDTH, anchor="w", font=FONT_STATUS
+            self,
+            text="",
+            width=self.FILE_COL_WIDTH,
+            anchor="w",
+            font=FONT_STATUS,
+            text_color=theme("text"),
         )
         self._file_label.grid(row=0, column=0, sticky="w", padx=(12, 8), pady=6)
 
@@ -606,25 +620,45 @@ class StatusBar(ctk.CTkFrame):
         )
         self._bar.grid(row=0, column=0, sticky="ew")
         self._percent_label = ctk.CTkLabel(
-            middle, text="", width=self.PERCENT_WIDTH, anchor="e", font=FONT_STATUS
+            middle,
+            text="",
+            width=self.PERCENT_WIDTH,
+            anchor="e",
+            font=FONT_STATUS,
+            text_color=theme("text"),
         )
         self._percent_label.grid(row=0, column=1, padx=(8, 0))
         self._eta_label = ctk.CTkLabel(
-            middle, text="", width=self.ETA_WIDTH, anchor="w", font=FONT_STATUS
+            middle,
+            text="",
+            width=self.ETA_WIDTH,
+            anchor="w",
+            font=FONT_STATUS,
+            text_color=theme("secondary"),
         )
         self._eta_label.grid(row=0, column=2, padx=(4, 0))
 
         right = ctk.CTkFrame(self, fg_color="transparent")
         right.grid(row=0, column=2, sticky="e", padx=(8, 12), pady=6)
         self._step_label = ctk.CTkLabel(
-            right, text="", width=self.STEP_COL_WIDTH, anchor="e", font=FONT_STATUS
+            right,
+            text="",
+            width=self.STEP_COL_WIDTH,
+            anchor="e",
+            font=FONT_STATUS,
+            text_color=theme("text"),
         )
         self._step_label.grid(row=0, column=0)
         self._stage_label = ctk.CTkLabel(
-            right, text="", width=self.STAGE_COL_WIDTH, anchor="w", font=FONT_STATUS
+            right,
+            text="",
+            width=self.STAGE_COL_WIDTH,
+            anchor="w",
+            font=FONT_STATUS,
+            text_color=theme("secondary"),
         )
         self._stage_label.grid(row=0, column=1, padx=(4, 0))
-        self._default_text_color = self._step_label.cget("text_color")
+        self._default_text_color = theme("text")
 
     @property
     def error_message(self) -> str | None:
@@ -793,28 +827,28 @@ else:
 WORD_RE = re.compile(r"\S+")  # one match == one word of a bubble's text
 WORD_TAG_RE = re.compile(r"^b(\d+)_w(\d+)$")  # tag name: b<bubble index>_w<word index>
 
-# Speaker accent colours, picked by the speaker's position in session.speakers so a rename
-# never changes a speaker's colour.
-SPEAKER_COLORS = ["#3b82f6", "#e5484d", "#16a34a", "#d97706", "#9333ea", "#0891b2"]
-
 
 class Bubble(ctk.CTkFrame):
-    """One speaker turn: header (any click renames the speaker) plus merged bubble text. In edit
-    mode one bubble's text is replaced by an entry while neighbours stay visible."""
+    """One speaker turn: header (any click renames the speaker) plus merged bubble text. Text is
+    edited in place in the same tk.Text widget so wrapping and styling never change."""
 
-    BODY_FG = ("gray10", "gray90")  # (light mode, dark mode)
-    BODY_BG = ("white", "gray20")
+    BODY_FG = theme("text")  # (light mode, dark mode)
+    BODY_BG = theme("surface")
 
-    def __init__(self, parent, chat: ChatView, indices: list[int], speaker_name: str, accent: str):
+    def __init__(
+        self, parent, chat: ChatView, indices: list[int], speaker_name: str, accent: tuple[str, str]
+    ):
         super().__init__(parent, corner_radius=10, fg_color=self.BODY_BG)
         self.chat = chat
         self.indices = list(indices)
         self.speaker_name = speaker_name
         # Lets ChatView reuse unchanged widgets, including when a bubble changes lane.
         self.key = (tuple(self.indices), self.speaker_name, accent)
-        self.entry: ctk.CTkEntry | None = None  # set while one of our bubbles is being edited
+        self.edit_widget: tk.Text | None = None  # same as _text while text is being edited
         self.speaker_entry: ctk.CTkEntry | None = None  # set while the speaker name is edited
-        self._segments: list[tk.Widget] = []  # widgets currently inside text_container
+        self._text: tk.Text | None = None
+        self._editing_index: int | None = None
+        self._span_marks: dict[int, tuple[str, str]] = {}  # bubble index -> start/end mark names
         self._text_sig: tuple | None = None  # texts last rendered; None forces a rebuild
         # tk.Text does no DPI scaling of its own, so scale its font to match the CTk widgets.
         scale = ctk.ScalingTracker.get_widget_scaling(self)
@@ -890,41 +924,40 @@ class Bubble(ctk.CTkFrame):
         return tuple(self.chat.bubble_text(i) for i in self.indices)
 
     def show_text(self) -> None:
-        self._clear_segments()
-        tb = self._make_text(self.indices, interactive=True)
-        tb.grid(row=0, column=0, sticky="ew")
-        self._segments = [tb]
+        tw = self._text
+        if tw is None:
+            tw = self._make_text()
+            self._text = tw
+            tw.grid(row=0, column=0, sticky="ew")
+        self._leave_edit_mode(tw)
+        self._fill(tw, self.indices)
         self._text_sig = self._current_sig()
+
+    def _leave_edit_mode(self, tw: tk.Text) -> None:
+        self.edit_widget = None
+        self._editing_index = None
+        tw._wordy_hover = None
+        tw.tag_remove("hover", "1.0", "end")
+        tw.configure(state="disabled", insertwidth=0, cursor="xterm")
 
     def refresh_font(self) -> None:
         """Update the tk.Text font and row height after the global body font size changes."""
         scale = ctk.ScalingTracker.get_widget_scaling(self)
         self._text_font.configure(size=-round(FONT_BODY.cget("size") * scale))
-        for seg in self._segments:
-            if isinstance(seg, tk.Text):
-                seg.configure(font=self._text_font)
-                seg._wordy_fit_width = None
-                self._fit(seg, seg.winfo_width())
+        if self._text is not None:
+            self._text.configure(font=self._text_font)
+            self._fit(self._text, self._text.winfo_width(), force=True)
 
     def focus_text(self) -> None:
-        if self._segments and isinstance(self._segments[0], tk.Text):
-            self._segments[0].focus_set()
+        if self._text is not None:
+            self._text.focus_set()
 
-    def _clear_segments(self) -> None:
-        for seg in self._segments:
-            seg.destroy()
-        self._segments = []
-        self.entry = None
-
-    def _make_text(self, indices: list[int], interactive: bool) -> tk.Text:
-        fg, bg = self._body_colors()
+    def _make_text(self) -> tk.Text:
         tw = tk.Text(
             self.text_container,
             height=1,  # corrected by _fit() as soon as the widget has a width
             wrap="word",
             font=self._text_font,
-            fg=fg,
-            bg=bg,
             borderwidth=0,
             highlightthickness=0,
             padx=0,
@@ -932,58 +965,90 @@ class Bubble(ctk.CTkFrame):
             cursor="xterm",
             insertwidth=0,
         )
-        self._fill(tw, indices)
-        tw.tag_configure("hover", underline=True)
+        self._apply_text_theme(tw)
         tw._wordy_hover = None
         tw._wordy_fit_width = None
         tw.bind("<Configure>", lambda e: self._fit(tw, e.width), add="+")
+        tw.bind("<Button-1>", lambda e: self._on_text_click(tw, e))
+        tw.bind("<B1-Motion>", lambda e: self._on_text_drag(tw, e))
+        for seq in RIGHT_CLICK_EVENTS:
+            tw.bind(seq, lambda e: self._on_text_right_click(tw, e))
+        tw.bind("<Motion>", lambda e: self._on_motion(tw, e))
+        tw.bind("<Leave>", lambda e: self._on_leave(tw))
+        tw.bind("<Return>", lambda e: self._on_edit_return(e))
+        tw.bind("<KP_Enter>", lambda e: self._on_edit_return(e))
+        tw.bind("<Escape>", lambda e: self._on_edit_escape(e))
+        tw.bind("<FocusOut>", lambda e: self._on_edit_focus_out(e))
+        tw.bind("<<Modified>>", lambda e: self._on_modified(tw))
         self.chat.bind_wheel(tw)
-        if interactive:
-            tw.bind("<Button-1>", lambda e: self._on_text_click(tw, e))
-            tw.bind("<B1-Motion>", lambda e: "break")  # no drag-selection
-            for seq in RIGHT_CLICK_EVENTS:
-                tw.bind(seq, lambda e: self._on_text_right_click(tw, e))
-            tw.bind("<Motion>", lambda e: self._on_motion(tw, e))
-            tw.bind("<Leave>", lambda e: self._set_hover(tw, None))
         return tw
 
     def _body_colors(self) -> tuple[str, str]:
         """(text, background) for current light/dark mode; tk.Text can't take a colour pair."""
-        i = 1 if ctk.get_appearance_mode() == "Dark" else 0
-        return self.BODY_FG[i], self.BODY_BG[i]
+        return resolve("text"), resolve("surface")
+
+    def _apply_text_theme(self, tw: tk.Text) -> None:
+        fg, bg = self._body_colors()
+        tw.configure(
+            fg=fg,
+            bg=bg,
+            insertbackground=fg,
+            selectbackground=resolve("accent"),
+            selectforeground=fg,
+        )
+        tw.tag_configure("hover", foreground=resolve("text_hover"))
 
     def _set_appearance_mode(self, mode_string: str) -> None:
         super()._set_appearance_mode(mode_string)
-        fg, bg = self._body_colors()
-        for seg in getattr(self, "_segments", []):
-            if isinstance(seg, tk.Text):
-                seg.configure(fg=fg, bg=bg)
+        tw = getattr(self, "_text", None)
+        if isinstance(tw, tk.Text):
+            self._apply_text_theme(tw)
 
     def _fill(self, tw: tk.Text, indices: list[int]) -> None:
         """Insert the text of the given bubbles, tagging every word with its bubble/word index.
-        Whitespace is preserved exactly."""
-        # One insert call with alternating (text, tags) arguments: a Tcl call per word is slow.
-        parts: list = []
-        for n, bi in enumerate(indices):
-            if n:
-                parts += [" ", ""]  # separator between merged bubbles
-            text = self.chat.bubble_text(bi)
-            pos = 0
-            for k, m in enumerate(WORD_RE.finditer(text)):
-                if m.start() > pos:
-                    parts += [text[pos : m.start()], ""]
-                parts += [m.group(), f"b{bi}_w{k}"]
-                pos = m.end()
+        Marks surround each bubble's span so an in-place edit can update each one. Whitespace is
+        preserved exactly."""
         tw.configure(state="normal")
         tw.delete("1.0", "end")
-        if parts:
-            tw.insert("end", *parts)
+        for start_mark, end_mark in self._span_marks.values():
+            tw.mark_unset(start_mark)
+            tw.mark_unset(end_mark)
+        self._span_marks = {}
+        for n, bi in enumerate(indices):
+            if n:
+                tw.insert("end", " ")  # separator between merged bubbles
+            start = tw.index("end-1c")
+            self._insert_bubble_text(tw, bi)
+            end = tw.index("end-1c")
+            start_mark, end_mark = f"bubble_{bi}_start", f"bubble_{bi}_end"
+            tw.mark_set(start_mark, start)
+            tw.mark_gravity(start_mark, "left")
+            tw.mark_set(end_mark, end)
+            tw.mark_gravity(end_mark, "right")
+            self._span_marks[bi] = (start_mark, end_mark)
+        tw.edit_modified(False)
         tw.configure(state="disabled")
 
-    def _fit(self, tw: tk.Text, width: int) -> None:
-        """Set height to the exact wrapped-line count. Re-measure only on width change:
-        <Configure> also fires on mere moves, which made rendering O(N^2)."""
-        if width == tw._wordy_fit_width:
+    def _insert_bubble_text(self, tw: tk.Text, bi: int) -> None:
+        """Insert one bubble's text, tagging every word with its bubble/word index."""
+        # One insert call with alternating (text, tags) arguments: a Tcl call per word is slow.
+        text = self.chat.bubble_text(bi)
+        parts: list = []
+        pos = 0
+        for k, m in enumerate(WORD_RE.finditer(text)):
+            if m.start() > pos:
+                parts += [text[pos : m.start()], ""]
+            parts += [m.group(), f"b{bi}_w{k}"]
+            pos = m.end()
+        if pos < len(text):
+            parts += [text[pos:], ""]
+        if parts:
+            tw.insert("end", *parts)
+
+    def _fit(self, tw: tk.Text, width: int, force: bool = False) -> None:
+        """Set height to the exact wrapped-line count. Re-measure only on width change unless
+        forced: <Configure> also fires on mere moves, which made rendering O(N^2)."""
+        if not force and width == tw._wordy_fit_width:
             return
         tw._wordy_fit_width = width
         try:
@@ -995,6 +1060,13 @@ class Bubble(ctk.CTkFrame):
         lines = res[0] if isinstance(res, (tuple, list)) else res
         if lines and lines != int(tw.cget("height")):
             tw.configure(height=lines)
+
+    def _on_modified(self, tw: tk.Text) -> None:
+        if not tw.edit_modified():
+            return
+        tw.edit_modified(False)
+        if self.edit_widget is tw:
+            self._fit(tw, tw.winfo_width(), force=True)
 
     @staticmethod
     def _word_at(tw: tk.Text, event) -> tuple[int, int] | None:
@@ -1019,17 +1091,31 @@ class Bubble(ctk.CTkFrame):
         tw.configure(cursor="hand2" if hit else "xterm")
 
     def _on_motion(self, tw: tk.Text, event) -> None:
+        if self.edit_widget is tw:
+            return
         self._set_hover(tw, self._word_at(tw, event))
 
-    def _on_text_click(self, tw: tk.Text, event) -> str:
+    def _on_leave(self, tw: tk.Text) -> None:
+        if self.edit_widget is not tw:
+            self._set_hover(tw, None)
+
+    def _on_text_click(self, tw: tk.Text, event) -> str | None:
+        if self.edit_widget is tw:
+            return None  # edit mode: let Tk place the caret / select text normally
         hit = self._word_at(tw, event)
         if hit:
-            # Deferred: entering edit mode replaces this very textbox, so don't do it from
-            # inside its own event handler.
+            # Deferred so entering edit mode happens after this event handler returns.
             self.chat.after_idle(self.chat.enter_edit_mode, hit[0], hit[1])
+        else:
+            self.chat.after_idle(self.chat._commit_active)
         return "break"  # keep Tk's default text selection / focus handling out of it
 
+    def _on_text_drag(self, tw: tk.Text, event) -> str | None:
+        return None if self.edit_widget is tw else "break"
+
     def _on_text_right_click(self, tw: tk.Text, event) -> str:
+        if self.edit_widget is tw:
+            return "break"
         hit = self._word_at(tw, event)
         if hit:
             self.chat.on_word_play(hit[0], hit[1])
@@ -1037,41 +1123,74 @@ class Bubble(ctk.CTkFrame):
             self.chat.play_group(self.indices, self.chat.playback_padding())
         return "break"
 
-    def enter_edit(self, index: int, text: str, offset: int) -> None:
-        """Replace the text of bubble `index` with an entry, keeping the rest of the group
-        visible."""
-        self._clear_segments()
-        pos = self.indices.index(index)
-        before, after = self.indices[:pos], self.indices[pos + 1 :]
-        row = 0
-        if before:
-            seg = self._make_text(before, interactive=False)
-            seg.grid(row=row, column=0, sticky="ew")
-            self._segments.append(seg)
-            row += 1
+    def _on_edit_return(self, _event) -> str:
+        if self.edit_widget is not None and self._editing_index is not None:
+            self.chat.request_commit(self._editing_index)
+        return "break"
 
-        entry = ctk.CTkEntry(self.text_container, font=FONT_BODY)
-        entry.insert(0, text)
-        entry.grid(row=row, column=0, sticky="ew", pady=1)
-        self._segments.append(entry)
-        self.entry = entry
-        row += 1
+    def _on_edit_escape(self, _event) -> str:
+        if self.edit_widget is not None and self._editing_index is not None:
+            self.chat.request_cancel(self._editing_index)
+        return "break"
 
-        if after:
-            seg = self._make_text(after, interactive=False)
-            seg.grid(row=row, column=0, sticky="ew")
-            self._segments.append(seg)
+    def _on_edit_focus_out(self, _event) -> None:
+        if self.edit_widget is not None and self._editing_index is not None:
+            self.chat.request_commit(self._editing_index)
 
-        entry.bind("<Return>", lambda e: self.chat.request_commit(index))
-        entry.bind("<Escape>", lambda e: self.chat.request_cancel(index))
-        entry.bind("<FocusOut>", lambda e: self.chat.request_commit(index))
-        entry.focus_set()
-        entry.icursor(offset)
-        entry.select_clear()
+    def _edit_index(self, index: int, offset: int) -> str:
+        start_mark = self._span_marks.get(index, (None, None))[0]
+        if start_mark is None:
+            return f"1.0 + {offset} chars"
+        return f"{start_mark} + {offset} chars"
+
+    def _set_edit_insert(self, index: int, offset: int) -> None:
+        tw = self.edit_widget
+        if tw is not None:
+            tw.mark_set("insert", self._edit_index(index, offset))
+
+    def enter_edit(self, index: int, offset: int) -> None:
+        """Turn the existing tk.Text into an editor in place, caret after the clicked word."""
+        tw = self._text
+        if tw is None:
+            return
+        self._set_hover(tw, None)
+        self._editing_index = index
+        self.edit_widget = tw
+        tw.configure(
+            state="normal",
+            insertwidth=2,
+            insertbackground=resolve("text"),
+            selectbackground=resolve("accent"),
+            selectforeground=resolve("text"),
+            cursor="xterm",
+        )
+        self._set_edit_insert(index, offset)
+        tw.focus_set()
         self._text_sig = None  # the next refresh() must rebuild read mode
 
+    def focus_edit_at(self, index: int, offset: int) -> None:
+        """Move the caret within the active in-place editor."""
+        tw = self.edit_widget
+        if tw is None:
+            return
+        self._set_edit_insert(index, offset)
+        tw.tag_remove("sel", "1.0", "end")
+        tw.focus_set()
 
-class ChatView(tk.Frame):
+    def edited_texts(self) -> dict[int, str]:
+        """Return the current editor text for every bubble shown in this visual bubble."""
+        tw = self.edit_widget
+        if tw is None:
+            return {}
+        texts: dict[int, str] = {}
+        for bi in self.indices:
+            marks = self._span_marks.get(bi)
+            if marks is not None:
+                texts[bi] = tw.get(*marks)
+        return texts
+
+
+class ChatView(ctk.CTkFrame):
     """Transcript view. Header: any click edits the speaker name; word: click edits at that word,
     right-click plays with the configured context. Word tags are b<bubble>_w<word>, mapping to
     bubble["words"][N]."""
@@ -1086,7 +1205,7 @@ class ChatView(tk.Frame):
     ):
         """Create the scrollable view. With a session, render it straight away; otherwise the view
         stays empty until attach() is called (MainScreen builds it before a file is open)."""
-        super().__init__(parent)
+        super().__init__(parent, fg_color=theme("background"), corner_radius=0)
         self.session = session_manager
         self.playback = playback_manager
         self._on_playback_started = on_playback_started
@@ -1104,23 +1223,43 @@ class ChatView(tk.Frame):
             highlightthickness=0,
             width=800,
             height=400,
-            bg=self.cget("bg"),
+            bg=resolve("background"),
             yscrollincrement=24,
         )
         self._vbar = tk.Scrollbar(self, command=self._canvas.yview)
-        self._chat = tk.Frame(self._canvas, bg=self.cget("bg"))
+        self._chat = tk.Frame(self._canvas, bg=resolve("background"))
         self._configure_grid()
+        self._apply_theme()
 
         # Wheel scrolling and click-outside-commits are window-wide bindings; both check
         # where the pointer is before acting.
-        self.bind_all("<MouseWheel>", self._on_wheel, add="+")
-        self.bind_all("<Button-4>", self._on_wheel, add="+")
-        self.bind_all("<Button-5>", self._on_wheel, add="+")
-        self.winfo_toplevel().bind("<Button-1>", self._on_global_click, add="+")
+        toplevel = self.winfo_toplevel()
+        toplevel.bind_all("<MouseWheel>", self._on_wheel, add="+")
+        toplevel.bind_all("<Button-4>", self._on_wheel, add="+")
+        toplevel.bind_all("<Button-5>", self._on_wheel, add="+")
+        toplevel.bind("<Button-1>", self._on_global_click, add="+")
         self._bind_touchpad()
 
         if self.session is not None:
             self.render_bubbles(self.session.bubbles, self.session.speakers)
+
+    def _apply_theme(self) -> None:
+        background = resolve("background")
+        self._canvas.configure(bg=background)
+        self._chat.configure(bg=background)
+        self._vbar.configure(
+            bg=resolve("surface"),
+            troughcolor=background,
+            activebackground=resolve("accent"),
+            highlightthickness=0,
+            borderwidth=0,
+            elementborderwidth=0,
+        )
+
+    def _set_appearance_mode(self, mode_string: str) -> None:
+        super()._set_appearance_mode(mode_string)
+        if hasattr(self, "_canvas"):
+            self._apply_theme()
 
     def _configure_grid(self) -> None:
         """Canvas + vertical scrollbar; bubbles live in a two-lane frame inside the canvas."""
@@ -1190,7 +1329,7 @@ class ChatView(tk.Frame):
         self._bubble_for = {}
         for row, (name, indices) in enumerate(groups):
             color_i = name_color.get(name, len(speaker_ids))
-            accent = SPEAKER_COLORS[color_i % len(SPEAKER_COLORS)]
+            accent = speaker_color(color_i)
             widget = old.pop((tuple(indices), name, accent), None)
             if widget is None:
                 widget = Bubble(self._chat, self, indices, name, accent)
@@ -1329,8 +1468,8 @@ class ChatView(tk.Frame):
         return matches[min(word_index, len(matches) - 1)].end()
 
     def enter_edit_mode(self, index: int, word_index: int) -> None:
-        """Replace the text of bubble `index` with an entry, cursor at the end of the clicked
-        word. Any other edit in progress is committed first."""
+        """Edit bubble `index` in place, caret at the end of the clicked word. Any other edit in
+        progress is committed first."""
         if self._speaker_edit_widget is not None:
             self._commit_speaker_edit()
         if self._edit_mode_index is not None and self._edit_mode_index != index:
@@ -1339,36 +1478,35 @@ class ChatView(tk.Frame):
         if widget is None:
             return
         offset = self._word_end(self.bubble_text(index), word_index)
-        if self._edit_mode_index == index and widget.entry is not None:
-            widget.entry.icursor(offset)  # already editing this one: just move the cursor
-            widget.entry.focus_set()
+        if self._edit_mode_index == index and widget.edit_widget is not None:
+            widget.focus_edit_at(index, offset)
             return
         self._edit_mode_index = index
-        widget.enter_edit(index, self.bubble_text(index), offset)
+        widget.enter_edit(index, offset)
 
     def request_commit(self, index: int) -> None:
-        """Entry event (Return/FocusOut): commit after this handler returns, since commit replaces
-        the entry."""
+        """Editor event (Return/FocusOut): commit after this handler returns."""
         widget = self._bubble_for.get(index)
-        if self._edit_mode_index != index or widget is None or widget.entry is None:
+        if self._edit_mode_index != index or widget is None or widget.edit_widget is None:
             return
-        self.after_idle(self.commit_edit, index, widget.entry.get())
+        self.after_idle(self.commit_edit, index)
 
     def request_cancel(self, index: int) -> None:
-        """Entry event (Escape): cancel after this handler returns."""
+        """Editor event (Escape): cancel after this handler returns."""
         self.after_idle(self.cancel_edit, index)
 
-    def commit_edit(self, index: int, new_text: str) -> None:
-        """Save the edit, leave edit mode and show the text again with its word tags."""
-        if (
-            self._edit_mode_index != index
-        ):  # already committed/cancelled (e.g. Return then FocusOut)
-            return
+    def commit_edit(self, index: int) -> None:
+        """Save the in-place edit, leave edit mode and rebuild word tags."""
+        if self._edit_mode_index != index:
+            return  # already committed/cancelled (e.g. Return then FocusOut)
         self._edit_mode_index = None
-        self.on_bubble_edit(index, new_text)  # also re-tags
         widget = self._bubble_for.get(index)
-        if widget is not None:
-            widget.focus_text()
+        if widget is None:
+            return
+        for bubble_index, new_text in widget.edited_texts().items():
+            self.on_bubble_edit(bubble_index, new_text)
+        widget.show_text()
+        widget.focus_text()
 
     def cancel_edit(self, index: int) -> None:
         if self._edit_mode_index != index:
@@ -1384,18 +1522,18 @@ class ChatView(tk.Frame):
         index = self._edit_mode_index
         if index is not None:
             widget = self._bubble_for.get(index)
-            text = widget.entry.get() if widget is not None and widget.entry is not None else None
-            if text is None:
-                text = self.bubble_text(index)
-            self.commit_edit(index, text)
+            if widget is not None and widget.edit_widget is not None:
+                self.commit_edit(index)
+            else:
+                self._edit_mode_index = None
         if self._speaker_edit_widget is not None:
             self._commit_speaker_edit()
 
     def on_bubble_edit(self, index: int, new_text: str) -> None:
         new_text = new_text.strip()
         if new_text and new_text != self.bubble_text(index):
-            self.session.update_bubble(index, text=new_text)
-        self._retag_words(index)
+            if self.session is not None:
+                self.session.update_bubble(index, text=new_text)
 
     def _retag_words(self, index: int) -> None:
         widget = self._bubble_for.get(index)
@@ -1403,15 +1541,19 @@ class ChatView(tk.Frame):
             widget.show_text()
 
     def _on_global_click(self, event) -> None:
-        """A click anywhere except in the active entry commits the edit."""
-        entry = None
+        """A click anywhere except in the active editor commits the edit."""
+        # Bubble text clicks handle their own commit/enter-edit flow; scheduling a commit here
+        # too would commit a newly entered edit from the same click's after_idle queue.
+        if any(widget._text is event.widget for widget in self._bubbles):
+            return
+        edit_widget = None
         if self._edit_mode_index is not None:
             widget = self._bubble_for.get(self._edit_mode_index)
             if widget is not None:
-                entry = widget.entry
-        if entry is None and self._speaker_edit_widget is not None:
-            entry = self._speaker_edit_widget.speaker_entry
-        if entry is None or str(event.widget).startswith(str(entry)):
+                edit_widget = widget.edit_widget
+        if edit_widget is None and self._speaker_edit_widget is not None:
+            edit_widget = self._speaker_edit_widget.speaker_entry
+        if edit_widget is None or str(event.widget).startswith(str(edit_widget)):
             return
         self.after_idle(self._commit_active)
 
@@ -1485,7 +1627,7 @@ class ChatView(tk.Frame):
         self._canvas.yview_moveto(self._canvas.yview()[0] - dy / total)
 
 
-class Scrubber(tk.Frame):
+class Scrubber(ctk.CTkFrame):
     """Playback controls driven by PlaybackManager. Seek callback fires once on drag release,
     whether playing or paused."""
 
@@ -1494,10 +1636,6 @@ class Scrubber(tk.Frame):
     STOP_WIDTH = 34
     TIME_LABEL_WIDTH = 96
     SPACING = 8
-
-    WHITE = "#FFFFFF"
-    RED = "#e5484d"
-    BLACK = "#000000"
 
     def __init__(
         self,
@@ -1508,7 +1646,9 @@ class Scrubber(tk.Frame):
         on_pause=None,
         on_stop=None,
     ) -> None:
-        super().__init__(parent, height=self.SCRUBBER_HEIGHT)
+        super().__init__(
+            parent, height=self.SCRUBBER_HEIGHT, corner_radius=0, fg_color=theme("background")
+        )
         self.grid_propagate(False)
 
         self._seek_callback = on_seek
@@ -1535,8 +1675,9 @@ class Scrubber(tk.Frame):
         controls = ctk.CTkFrame(self, fg_color="transparent", corner_radius=0)
         controls.grid(row=0, column=0, padx=(self.SPACING, self.SPACING), sticky="w")
 
-        self.play_icon = load_icon("play-solid-full.png", ICON_SIZE)
-        self.pause_icon = load_icon("pause-solid-full.png", ICON_SIZE)
+        icon_color = theme("background")
+        self.play_icon = load_icon("play-solid-full.png", ICON_SIZE, icon_color)
+        self.pause_icon = load_icon("pause-solid-full.png", ICON_SIZE, icon_color)
 
         self._play_button = ctk.CTkButton(
             controls,
@@ -1544,6 +1685,10 @@ class Scrubber(tk.Frame):
             image=self.play_icon,
             width=self.BUTTON_WIDTH,
             height=self.SCRUBBER_HEIGHT - 4,
+            corner_radius=8,
+            fg_color=theme("primary"),
+            hover_color=theme("secondary"),
+            text_color=icon_color,
             command=self._on_play_pause_click,
         )
         self._play_button.pack(side="left")
@@ -1564,8 +1709,8 @@ class Scrubber(tk.Frame):
             height=3,
             corner_radius=4,
             border_width=0,
-            fg_color=self.cget("bg"),
-            progress_color=self.WHITE,
+            fg_color=theme("surface"),
+            progress_color=theme("accent"),
         )
         self._bar.set(0)
         self._bar.grid(row=0, column=0, sticky="ew")
@@ -1575,7 +1720,7 @@ class Scrubber(tk.Frame):
             width=2,
             height=12,
             corner_radius=1,
-            fg_color=self.RED,
+            fg_color=theme("primary"),
         )
         self._playhead.place(relx=0.0, rely=0.5, anchor="center")
 
@@ -1588,7 +1733,7 @@ class Scrubber(tk.Frame):
         self._time_label = ctk.CTkLabel(
             self,
             text="00:00 / 00:00",
-            text_color=self.BLACK,
+            text_color=theme("text"),
             anchor="e",
         )
         self._time_label.grid(row=0, column=2, sticky="e", padx=(0, self.SPACING))

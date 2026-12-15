@@ -8,6 +8,7 @@ import customtkinter as ctk
 
 from wordy.playback import output_device_choices
 from wordy.settings import PAGES, SETTINGS, Setting, SettingsStore
+from wordy.theme import theme
 
 
 class SettingsWindow(ctk.CTkToplevel):
@@ -19,7 +20,7 @@ class SettingsWindow(ctk.CTkToplevel):
         settings: SettingsStore,
         on_close: Callable[[], None] | None = None,
     ) -> None:
-        super().__init__(parent)
+        super().__init__(parent, fg_color=theme("background"))
         self._settings = settings
         self._on_close = on_close
         self._current_page: str | None = None
@@ -50,11 +51,13 @@ class SettingsWindow(ctk.CTkToplevel):
         self.lift()
 
     def _build_sidebar(self) -> None:
-        sidebar = ctk.CTkFrame(self, corner_radius=0, fg_color=("gray90", "gray17"))
+        sidebar = ctk.CTkFrame(self, corner_radius=0, fg_color=theme("surface"))
         sidebar.grid(row=0, column=0, sticky="nsew")
         sidebar.columnconfigure(0, weight=1)
 
-        heading = ctk.CTkLabel(sidebar, text="Settings", font=self._header_font, anchor="w")
+        heading = ctk.CTkLabel(
+            sidebar, text="Settings", font=self._header_font, anchor="w", text_color=theme("text")
+        )
         heading.grid(row=0, column=0, sticky="ew", padx=16, pady=(16, 12))
 
         for row, page in enumerate(PAGES, start=1):
@@ -66,15 +69,22 @@ class SettingsWindow(ctk.CTkToplevel):
                 height=34,
                 corner_radius=6,
                 fg_color="transparent",
-                hover_color=("gray75", "gray25"),
-                text_color=("gray10", "gray90"),
+                hover_color=theme("background"),
+                text_color=theme("text"),
                 command=lambda page_id=page.id: self._show_page(page_id),
             )
             button.grid(row=row, column=0, sticky="ew", padx=8, pady=3)
             self._nav_buttons[page.id] = button
 
     def _build_content(self) -> None:
-        self._body = ctk.CTkScrollableFrame(self, corner_radius=0, fg_color="transparent")
+        self._body = ctk.CTkScrollableFrame(
+            self,
+            corner_radius=0,
+            fg_color=theme("background"),
+            scrollbar_fg_color=theme("background"),
+            scrollbar_button_color=theme("surface"),
+            scrollbar_button_hover_color=theme("accent"),
+        )
         self._body.grid(row=0, column=1, sticky="nsew")
         self._body.columnconfigure(0, weight=1)
 
@@ -84,7 +94,12 @@ class SettingsWindow(ctk.CTkToplevel):
             return
         self._current_page = page_id
         for pid, button in self._nav_buttons.items():
-            button.configure(fg_color=("gray75", "gray25") if pid == page_id else "transparent")
+            active = pid == page_id
+            button.configure(
+                fg_color=theme("primary") if active else "transparent",
+                hover_color=theme("secondary") if active else theme("background"),
+                text_color=theme("background") if active else theme("text"),
+            )
 
         if self._content is not None:
             self._content.destroy()
@@ -94,7 +109,13 @@ class SettingsWindow(ctk.CTkToplevel):
         content.columnconfigure(1, weight=0, minsize=210)
         self._content = content
 
-        heading = ctk.CTkLabel(content, text=page.title, font=self._header_font, anchor="w")
+        heading = ctk.CTkLabel(
+            content,
+            text=page.title,
+            font=self._header_font,
+            anchor="w",
+            text_color=theme("text"),
+        )
         heading.grid(row=0, column=0, columnspan=2, sticky="ew", padx=24, pady=(20, 12))
 
         page_settings = [setting for setting in SETTINGS if setting.page == page_id]
@@ -103,7 +124,7 @@ class SettingsWindow(ctk.CTkToplevel):
                 content,
                 text="No settings on this page.",
                 font=self._description_font,
-                text_color=("gray40", "gray60"),
+                text_color=theme("secondary"),
                 anchor="w",
             )
             empty.grid(row=1, column=0, columnspan=2, sticky="ew", padx=24, pady=8)
@@ -119,7 +140,7 @@ class SettingsWindow(ctk.CTkToplevel):
             labels,
             text=setting.label,
             font=self._name_font,
-            text_color=("gray10", "gray90"),
+            text_color=theme("text"),
             anchor="w",
             justify="left",
         )
@@ -129,7 +150,7 @@ class SettingsWindow(ctk.CTkToplevel):
             labels,
             text=setting.description,
             font=self._description_font,
-            text_color=("gray40", "gray60"),
+            text_color=theme("secondary"),
             anchor="w",
             justify="left",
             wraplength=340,
@@ -154,6 +175,10 @@ class SettingsWindow(ctk.CTkToplevel):
                 text="",
                 width=52,
                 variable=variable,
+                fg_color=theme("surface"),
+                progress_color=theme("accent"),
+                button_color=theme("primary"),
+                button_hover_color=theme("secondary"),
                 command=lambda s=setting, var=variable: self._change_setting(s, var.get()),
             )
 
@@ -174,6 +199,14 @@ class SettingsWindow(ctk.CTkToplevel):
             variable=variable,
             width=180,
             font=self._nav_font,
+            fg_color=theme("surface"),
+            button_color=theme("accent"),
+            button_hover_color=theme("background"),
+            text_color=theme("text"),
+            dropdown_fg_color=theme("surface"),
+            dropdown_hover_color=theme("accent"),
+            dropdown_text_color=theme("text"),
+            dropdown_font=self._nav_font,
             command=lambda label, s=setting, mapping=label_to_value: self._change_setting(
                 s, mapping[label]
             ),

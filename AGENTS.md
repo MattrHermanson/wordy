@@ -33,3 +33,14 @@ Local Tkinter/CustomTkinter transcription app for journalists: Whisper-base + Py
 - `config.asset()` is the way to resolve bundled assets (`src/wordy/assets/`). Fonts are currently stubbed to system `Arial` in `app.py:init_fonts`; bundled font files remain under `assets/fonts/` for future custom font loading.
 - Session JSON shape: `source`, `sample_rate`, `duration`, `speakers` (`pyannote_id -> display_name`), `bubbles` (`speaker`, `start`, `end`, `text`, `words`, `edited`).
 - Edits are committed and dirty sessions flushed on file switch and quit; preserve that when changing UI flows.
+
+## UI Style Guide
+
+**Color Palette:**
+
+- primary: #95271D
+- secondary: #60241E
+- accent: #E77B49
+- background: #F8EADC
+- surface: #F3D2AF
+- text: #1A0A08
