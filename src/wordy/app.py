@@ -6,6 +6,11 @@
 # 3. What is progress time for, pretty useless rn.
 # 4. Better progress bar interpolation
 # 5. Ability to rerun transcription
+# 6. UI freeze when combining large amount of bubbles (e.i. 2 -> 1 speaker)
+# 7. No undo for combining speakers
+# 8. No undo for text edit
+# 9. no "got it" confirmation in help tips, just look for action instead
+# 10. speaker editing should behave the same as text editing. seamless
 
 import os
 import queue
@@ -23,6 +28,7 @@ import customtkinter as ctk
 from wordy.audio_io import load_audio
 from wordy.config import ICON_SIZE, SAMPLE_RATE, pick_device
 from wordy.export import ExportManager
+from wordy.help_tips import TipManager
 from wordy.playback import PlaybackManager
 from wordy.session import SessionManager
 from wordy.settings import SettingsStore
@@ -77,7 +83,12 @@ class App(tk.Tk):
     """Owns the session and the real PlaybackManager; UI components use callbacks rather than
     reaching into App."""
 
-    def __init__(self, force_cpu: bool = False) -> None:
+    def __init__(
+        self,
+        force_cpu: bool = False,
+        reset_tips: bool = False,
+        force_tour: bool = False,
+    ) -> None:
         super().__init__()
         self.settings = SettingsStore.load()
         ctk.set_appearance_mode(self.settings.get("appearance_mode"))
@@ -116,8 +127,15 @@ class App(tk.Tk):
 
         self._bind_settings()
         self._render_stages()
+        self.tips = TipManager(
+            self,
+            reset_tips=reset_tips,
+            force_tour=force_tour,
+            fonts=lambda: (FONT_BODY, FONT_STATUS),
+        )
         self.protocol("WM_DELETE_WINDOW", self.on_quit)
         self._tick_job = self.after(100, self._tick)
+        self.after(300, lambda: self.tips.notify("launch"))
 
     def _apply_theme(self, _mode_string=None) -> None:
         self.configure(bg=resolve("background"))
@@ -211,6 +229,12 @@ class App(tk.Tk):
         )
         if not path:
             return
+        self.open_path(path)
+
+    def open_path(self, path: str) -> None:
+        if self.busy:
+            return
+        self.tips.cancel(mark_current=True)
 
         self._commit_all_edits()
         # Switching files must not discard edits from the previously loaded session.
@@ -363,6 +387,7 @@ class App(tk.Tk):
             self.main_screen.status.set_complete()
             self.main_screen.status.update_status(file=session.source_path)
             self.busy = False
+            self.tips.notify("transcript_ready")
         except Exception:
             self._handle_worker_error(traceback.format_exc())
 
@@ -381,6 +406,7 @@ class App(tk.Tk):
         self.main_screen.scrubber.reset()
         self.main_screen.status.set_error(error_text)
         self._show_no_file_screen()
+        self.tips.cancel()
         messagebox.showerror("Processing failed", error_text)
 
     def _render_stages(self) -> None:
@@ -500,6 +526,7 @@ class App(tk.Tk):
                 pass
         if self.session is not None and self.session.is_dirty():
             self.session.flush()
+        self.tips.close()
         ctk.AppearanceModeTracker.remove(self._apply_theme)
         self.destroy()
 
@@ -1358,6 +1385,12 @@ class ChatView(ctk.CTkFrame):
         self._bubble_data = []
         self._canvas.yview_moveto(0)
 
+    def first_tip_anchor(self) -> tk.Widget | None:
+        """First rendered bubble for tip anchoring, or None before a transcript exists."""
+        if not self._bubbles:
+            return None
+        return self._bubbles[0].speaker_label
+
     def add_bubble(self, speaker: str, text: str) -> None:
         """Not implemented: add the bubble to the session, then call render_bubbles()."""
         pass
@@ -1679,7 +1712,7 @@ class Scrubber(ctk.CTkFrame):
         self.play_icon = load_icon("play-solid-full.png", ICON_SIZE, icon_color)
         self.pause_icon = load_icon("pause-solid-full.png", ICON_SIZE, icon_color)
 
-        self._play_button = ctk.CTkButton(
+        self.play_button = ctk.CTkButton(
             controls,
             text="",
             image=self.play_icon,
@@ -1691,7 +1724,7 @@ class Scrubber(ctk.CTkFrame):
             text_color=icon_color,
             command=self._on_play_pause_click,
         )
-        self._play_button.pack(side="left")
+        self.play_button.pack(side="left")
 
     def _create_progress_bar(self) -> None:
         self._bar_frame = ctk.CTkFrame(
@@ -1795,7 +1828,7 @@ class Scrubber(ctk.CTkFrame):
 
     def set_playing(self, is_playing: bool) -> None:
         self._is_playing = bool(is_playing)
-        self._play_button.configure(image=self.pause_icon if self._is_playing else self.play_icon)
+        self.play_button.configure(image=self.pause_icon if self._is_playing else self.play_icon)
 
     def set_total_duration(self, duration: float | None) -> None:
         self._total_duration = max(0.0, float(duration or 0.0)) or None
