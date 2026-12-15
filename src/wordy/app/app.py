@@ -26,8 +26,7 @@ import customtkinter as ctk
 
 from wordy.app.help_tips import TipManager
 from wordy.app.settings_window import SettingsWindow
-from wordy.app.theme import resolve, speaker_color, theme
-from wordy.app.tooltip import HoverTooltip
+from wordy.app.theme import _mix, resolve, speaker_color, theme
 from wordy.audio_io import load_audio
 from wordy.config import ICON_SIZE, SAMPLE_RATE, pick_device
 from wordy.export import ExportManager
@@ -888,7 +887,6 @@ class Bubble(ctk.CTkFrame):
 
     BODY_FG = theme("text")  # (light mode, dark mode)
     BODY_BG = theme("surface")
-    SPEAKER_TIP = "Click to rename speaker — updates all of their lines."
 
     def __init__(
         self, parent, chat: ChatView, indices: list[int], speaker_name: str, accent: tuple[str, str]
@@ -944,7 +942,6 @@ class Bubble(ctk.CTkFrame):
         self.speaker_label.bind("<Escape>", self._on_speaker_escape)
         self.speaker_label.bind("<FocusOut>", self._on_speaker_focus_out)
         self.chat.bind_wheel(self.speaker_label)
-        self._speaker_tooltip = HoverTooltip(self.speaker_label, self.SPEAKER_TIP, font=FONT_STATUS)
 
         self.text_container = ctk.CTkFrame(self, fg_color="transparent", corner_radius=0)
         self.text_container.grid(row=1, column=0, sticky="ew", padx=12, pady=(2, 10))
@@ -965,7 +962,9 @@ class Bubble(ctk.CTkFrame):
             selectbackground=resolve("accent"),
             selectforeground=resolve("background"),
         )
-        self.speaker_label.tag_configure("speaker_hover", underline=True)
+        self.speaker_label.tag_configure(
+            "speaker_hover", foreground=_mix(accent, resolve("background"), 0.35)
+        )
 
     def _speaker_name_end(self) -> str:
         return f"1.0 + {len(self.speaker_name)}c"
@@ -1045,7 +1044,6 @@ class Bubble(ctk.CTkFrame):
             self.speaker_label.focus_set()
             return
         self._editing_speaker = True
-        self._speaker_tooltip.hide()
         self._set_speaker_hover(False)
         tw = self.speaker_label
         tw.configure(state="normal")
