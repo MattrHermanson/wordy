@@ -112,6 +112,12 @@ class App(tk.Tk):
         self._last_export_dir: str | None = None
         self._time_start: float | None = None
         self._settings_window: SettingsWindow | None = None
+        self.tips = TipManager(
+            self,
+            reset_tips=reset_tips,
+            force_tour=force_tour,
+            fonts=lambda: (FONT_BODY, FONT_STATUS),
+        )
 
         self._build_menu()
 
@@ -127,12 +133,6 @@ class App(tk.Tk):
 
         self._bind_settings()
         self._render_stages()
-        self.tips = TipManager(
-            self,
-            reset_tips=reset_tips,
-            force_tour=force_tour,
-            fonts=lambda: (FONT_BODY, FONT_STATUS),
-        )
         self.protocol("WM_DELETE_WINDOW", self.on_quit)
         self._tick_job = self.after(100, self._tick)
         self.after(300, lambda: self.tips.notify("launch"))
@@ -234,7 +234,8 @@ class App(tk.Tk):
     def open_path(self, path: str) -> None:
         if self.busy:
             return
-        self.tips.cancel(mark_current=True)
+        self.tips.cancel()
+        self.tips.performed("file_opened")
 
         self._commit_all_edits()
         # Switching files must not discard edits from the previously loaded session.
@@ -425,6 +426,7 @@ class App(tk.Tk):
 
         self.playback.play(start)
         self.main_screen.scrubber.set_playing(True)
+        self.tips.performed("playback_started")
 
     def on_pause(self) -> None:
         if self.playback is None:
@@ -450,6 +452,7 @@ class App(tk.Tk):
             self.playback.play(seconds)
         else:
             self.playback.seek(seconds)
+        self.tips.performed("timeline_seeked")
 
     def on_chat_playback(self, start: float) -> None:
         self.main_screen.scrubber.update_position(start)
@@ -553,7 +556,12 @@ class MainScreen(ctk.CTkFrame):
     def __init__(self, parent, app: App) -> None:
         super().__init__(parent, fg_color=theme("background"), corner_radius=0)
         self.status = StatusBar(self)
-        self.chat = ChatView(self, settings=app.settings, on_playback_started=app.on_chat_playback)
+        self.chat = ChatView(
+            self,
+            settings=app.settings,
+            on_playback_started=app.on_chat_playback,
+            on_tip_action=app.tips.performed,
+        )
         self.scrubber = Scrubber(
             self,
             on_seek=app.on_scrubber_seek,
@@ -1229,6 +1237,7 @@ class ChatView(ctk.CTkFrame):
         playback_manager: PlaybackManager | None = None,
         on_playback_started=None,
         settings: SettingsStore | None = None,
+        on_tip_action=None,
     ):
         """Create the scrollable view. With a session, render it straight away; otherwise the view
         stays empty until attach() is called (MainScreen builds it before a file is open)."""
@@ -1236,6 +1245,7 @@ class ChatView(ctk.CTkFrame):
         self.session = session_manager
         self.playback = playback_manager
         self._on_playback_started = on_playback_started
+        self._on_tip_action = on_tip_action
         self.settings = settings if settings is not None else SettingsStore()
         self._speakers: dict[str, str] = {}
         self._bubble_data: list[dict] = []
@@ -1406,6 +1416,7 @@ class ChatView(ctk.CTkFrame):
             return
         self._speaker_edit_widget = widget
         widget.enter_speaker_edit()
+        self._notify_tip_action("speaker_edit_started")
 
     def request_speaker_commit(self) -> None:
         """Entry event (Return/FocusOut): commit after this handler returns."""
@@ -1510,12 +1521,17 @@ class ChatView(ctk.CTkFrame):
         widget = self._bubble_for.get(index)
         if widget is None:
             return
+        self._notify_tip_action("word_edit_started")
         offset = self._word_end(self.bubble_text(index), word_index)
         if self._edit_mode_index == index and widget.edit_widget is not None:
             widget.focus_edit_at(index, offset)
             return
         self._edit_mode_index = index
         widget.enter_edit(index, offset)
+
+    def _notify_tip_action(self, action: str) -> None:
+        if self._on_tip_action is not None:
+            self._on_tip_action(action)
 
     def request_commit(self, index: int) -> None:
         """Editor event (Return/FocusOut): commit after this handler returns."""

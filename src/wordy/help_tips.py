@@ -7,7 +7,7 @@ import json
 import os
 import tempfile
 import tkinter as tk
-from collections.abc import Callable
+from collections.abc import Callable, Iterable
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
@@ -17,6 +17,15 @@ import platformdirs
 STATE_VERSION = 1
 TRIGGERS = frozenset({"launch", "transcript_ready"})
 SIDES = frozenset({"below", "above", "left", "right"})
+ACTIONS = frozenset(
+    {
+        "file_opened",
+        "word_edit_started",
+        "speaker_edit_started",
+        "playback_started",
+        "timeline_seeked",
+    }
+)
 
 
 @dataclass(frozen=True)
@@ -30,6 +39,7 @@ class TipSpec:
     dx: int = 0
     dy: int = 10
     order: int = 0
+    complete_on: tuple[str, ...] = ()  # action names from ACTIONS that finish this tip
 
 
 # Resolved lazily at show time: ChatView bubbles are rebuilt as the session changes.
@@ -50,6 +60,7 @@ TIPS: tuple[TipSpec, ...] = (
         body="Choose an audio file to transcribe. Wordy saves your edits per file.",
         side="below",
         order=0,
+        complete_on=("file_opened",),
     ),
     TipSpec(
         id="edit-transcript",
@@ -59,6 +70,7 @@ TIPS: tuple[TipSpec, ...] = (
         body="Click a word to edit from there. Click a speaker name to rename them.",
         side="below",
         order=0,
+        complete_on=("word_edit_started", "speaker_edit_started"),
     ),
     TipSpec(
         id="scrubber",
@@ -69,6 +81,7 @@ TIPS: tuple[TipSpec, ...] = (
         side="above",
         dy=8,
         order=1,
+        complete_on=("playback_started", "timeline_seeked"),
     ),
 )
 
@@ -85,6 +98,11 @@ def _validate_tips() -> None:
             raise ValueError(f"Tip {tip.id!r} uses unknown anchor {tip.anchor!r}")
         if tip.side not in SIDES:
             raise ValueError(f"Tip {tip.id!r} uses unknown side {tip.side!r}")
+        if not tip.complete_on:
+            raise ValueError(f"Tip {tip.id!r} must declare at least one completion action")
+        for action in tip.complete_on:
+            if action not in ACTIONS:
+                raise ValueError(f"Tip {tip.id!r} uses unknown action {action!r}")
 
 
 _validate_tips()
@@ -199,16 +217,31 @@ class TipManager:
         if added and self._popup is None and self._show_job is None:
             self._schedule_show(self.SHOW_DELAY_MS)
 
-    def cancel(self, *, mark_current: bool = False) -> None:
-        """Drop pending tips and hide any visible one. Queued tips stay unseen so they can
-        return next time; mark_current records a tip the user acted on instead of dismissing."""
+    def performed(self, action: str) -> None:
+        """Record a user action: complete matching tips, including queued or not-yet-shown ones."""
+        if action not in ACTIONS:
+            raise ValueError(f"Unknown help tip action: {action!r}")
+        matching = {tip.id for tip in TIPS if action in tip.complete_on}
+        if not matching:
+            return
+
+        self._queue = [tip for tip in self._queue if tip.id not in matching]
+        popup = self._popup
+        current_matches = popup is not None and popup.spec.id in matching
+        if current_matches:
+            self._popup = None
+            self._destroy_popup(popup)
+        self._mark_seen_ids(matching)
+        if current_matches:
+            self._show_next()
+
+    def cancel(self) -> None:
+        """Drop pending tips and hide any visible one without marking anything seen."""
         self._queue.clear()
         self._cancel_show_job()
         popup = self._popup
         self._popup = None
         if popup is not None:
-            if mark_current:
-                self._mark_seen(popup.spec.id)
             self._destroy_popup(popup)
 
     def close(self) -> None:
@@ -216,7 +249,7 @@ class TipManager:
         if self._closed:
             return
         self._closed = True
-        self.cancel(mark_current=False)
+        self.cancel()
         if self._configure_binding:
             try:
                 self.app.unbind("<Configure>", self._configure_binding)
@@ -295,14 +328,15 @@ class TipManager:
         self._popup = None
         if popup is None:
             return
-        self._mark_seen(popup.spec.id)
+        self._mark_seen_ids({popup.spec.id})
         self._destroy_popup(popup)
         self._show_next()
 
-    def _mark_seen(self, tip_id: str) -> None:
-        if tip_id in self.seen:
+    def _mark_seen_ids(self, tip_ids: Iterable[str]) -> None:
+        new_ids = set(tip_ids) - self.seen
+        if not new_ids:
             return
-        self.seen.add(tip_id)
+        self.seen.update(new_ids)
         try:
             save_seen(self.seen, self._state_file)
         except OSError as exc:
