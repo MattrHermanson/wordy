@@ -870,9 +870,9 @@ class StatusBar(ctk.CTkFrame):
         self._stage_label.configure(text=indicator)
 
 
-# Right-click is <Button-3> on Windows/Linux but <Button-2> (or Ctrl+click) on macOS.
+# Right-click is <Button-3> on all platforms with Tk 8.7+; macOS also needs Ctrl+click.
 if sys.platform == "darwin":
-    RIGHT_CLICK_EVENTS = ("<Button-2>", "<Control-Button-1>")
+    RIGHT_CLICK_EVENTS = ("<Button-3>", "<Control-Button-1>")
 else:
     RIGHT_CLICK_EVENTS = ("<Button-3>",)
 
@@ -887,22 +887,31 @@ class Bubble(ctk.CTkFrame):
 
     BODY_FG = theme("text")  # (light mode, dark mode)
     BODY_BG = theme("surface")
+    BODY_HOVER_DARKEN = 0.08
 
     def __init__(
-        self, parent, chat: ChatView, indices: list[int], speaker_name: str, accent: tuple[str, str]
+        self,
+        parent,
+        chat: ChatView,
+        indices: list[int],
+        speaker_name: str,
+        accent: tuple[str, str],
+        *,
+        left: bool = True,
     ):
-        super().__init__(parent, corner_radius=10, fg_color=self.BODY_BG)
+        super().__init__(parent, corner_radius=0, fg_color="transparent")
         self.chat = chat
         self.indices = list(indices)
         self.speaker_name = speaker_name
         self.accent = accent
         # Lets ChatView reuse unchanged widgets, including when a bubble changes lane.
-        self.key = (tuple(self.indices), self.speaker_name, accent)
+        self.key = (tuple(self.indices), self.speaker_name, accent, left)
         self.edit_widget: tk.Text | None = None  # same as _text while text is being edited
         self._text: tk.Text | None = None
         self._editing_index: int | None = None
         self._editing_speaker = False
         self._speaker_hover = False
+        self._bubble_hover = False
         self._span_marks: dict[int, tuple[str, str]] = {}  # bubble index -> start/end mark names
         self._text_sig: tuple | None = None  # texts last rendered; None forces a rebuild
         # tk.Text does no DPI scaling of its own, so scale its font to match the CTk widgets.
@@ -917,8 +926,20 @@ class Bubble(ctk.CTkFrame):
         )
 
         self.columnconfigure(0, weight=1)
+        self.rowconfigure(0, weight=1)
+        # Transparent wrapper supplies an invisible click target larger than the painted bubble.
+        self.body = ctk.CTkFrame(self, corner_radius=10, fg_color=self.BODY_BG)
+        self.body.grid(
+            row=0,
+            column=0,
+            sticky="nsew",
+            padx=(12, 6) if left else (6, 12),
+            pady=4,
+        )
+        self.body.columnconfigure(0, weight=1)
+
         self.speaker_label = tk.Text(
-            self,
+            self.body,
             width=1,
             height=1,
             wrap="none",
@@ -943,18 +964,84 @@ class Bubble(ctk.CTkFrame):
         self.speaker_label.bind("<FocusOut>", self._on_speaker_focus_out)
         self.chat.bind_wheel(self.speaker_label)
 
-        self.text_container = ctk.CTkFrame(self, fg_color="transparent", corner_radius=0)
+        self.text_container = ctk.CTkFrame(self.body, fg_color="transparent", corner_radius=0)
         self.text_container.grid(row=1, column=0, sticky="ew", padx=12, pady=(2, 10))
         self.text_container.columnconfigure(0, weight=1)
 
+        for widget in (self, self.body, self.text_container):
+            widget.bind("<Enter>", self._on_bubble_enter)
+            widget.bind("<Leave>", self._on_bubble_leave)
+            for seq in RIGHT_CLICK_EVENTS:
+                widget.bind(seq, self._on_bubble_right_click)
+        self.speaker_label.bind("<Enter>", self._on_bubble_enter, add="+")
+        self.speaker_label.bind("<Leave>", self._on_bubble_leave, add="+")
+
         self.refresh()
+
+    def _body_bg(self) -> str:
+        surface = resolve("surface")
+        if self._bubble_hover:
+            return _mix(surface, resolve("text"), self.BODY_HOVER_DARKEN)
+        return surface
+
+    def _on_bubble_enter(self, _event=None) -> None:
+        self._refresh_bubble_hover()
+
+    def _on_bubble_leave(self, _event=None) -> None:
+        self.after_idle(self._refresh_bubble_hover)
+
+    def _refresh_bubble_hover(self) -> None:
+        try:
+            if not self.winfo_exists():
+                return
+            x_root, y_root = self.winfo_pointerxy()
+            target = self.winfo_containing(x_root, y_root)
+        except (KeyError, tk.TclError):
+            return
+        widget = target
+        inside = False
+        while widget is not None:
+            if widget is self:
+                inside = True
+                break
+            widget = getattr(widget, "master", None)
+        if not inside or self.edit_widget is not None or self._editing_speaker:
+            self._set_bubble_hover(False)
+            return
+        if target is self.speaker_label:
+            self._set_bubble_hover(False)
+            return
+        if target is self._text:
+            hit = self._word_at_xy(
+                target, x_root - target.winfo_rootx(), y_root - target.winfo_rooty()
+            )
+            self._set_bubble_hover(hit is None)
+            return
+        self._set_bubble_hover(True)
+
+    def _set_bubble_hover(self, hover: bool) -> None:
+        if hover == self._bubble_hover:
+            return
+        self._bubble_hover = hover
+        self._apply_bubble_theme()
+
+    def _apply_bubble_theme(self) -> None:
+        self.body.configure(fg_color=self._body_bg())
+        self._apply_speaker_theme()
+        if self._text is not None:
+            self._apply_text_theme(self._text)
+
+    def _on_bubble_right_click(self, _event=None) -> str:
+        if self.edit_widget is None and not self._editing_speaker:
+            self.chat.play_group(self.indices, self.chat.playback_padding())
+        return "break"
 
     def _speaker_accent(self) -> str:
         return self.accent[1] if ctk.get_appearance_mode() == "Dark" else self.accent[0]
 
     def _apply_speaker_theme(self) -> None:
         accent = self._speaker_accent()
-        background = resolve("surface")
+        background = self._body_bg()
         self.speaker_label.configure(
             fg=accent,
             bg=background,
@@ -1131,7 +1218,9 @@ class Bubble(ctk.CTkFrame):
         for seq in RIGHT_CLICK_EVENTS:
             tw.bind(seq, lambda e: self._on_text_right_click(tw, e))
         tw.bind("<Motion>", lambda e: self._on_motion(tw, e))
+        tw.bind("<Enter>", self._on_bubble_enter, add="+")
         tw.bind("<Leave>", lambda e: self._on_leave(tw))
+        tw.bind("<Leave>", self._on_bubble_leave, add="+")
         tw.bind("<Return>", lambda e: self._on_edit_return(e))
         tw.bind("<KP_Enter>", lambda e: self._on_edit_return(e))
         tw.bind("<Escape>", lambda e: self._on_edit_escape(e))
@@ -1142,7 +1231,7 @@ class Bubble(ctk.CTkFrame):
 
     def _body_colors(self) -> tuple[str, str]:
         """(text, background) for current light/dark mode; tk.Text can't take a colour pair."""
-        return resolve("text"), resolve("surface")
+        return resolve("text"), self._body_bg()
 
     def _apply_text_theme(self, tw: tk.Text) -> None:
         fg, bg = self._body_colors()
@@ -1157,12 +1246,8 @@ class Bubble(ctk.CTkFrame):
 
     def _set_appearance_mode(self, mode_string: str) -> None:
         super()._set_appearance_mode(mode_string)
-        speaker = getattr(self, "speaker_label", None)
-        if isinstance(speaker, tk.Text):
-            self._apply_speaker_theme()
-        tw = getattr(self, "_text", None)
-        if isinstance(tw, tk.Text):
-            self._apply_text_theme(tw)
+        if hasattr(self, "body"):
+            self._apply_bubble_theme()
 
     def _fill(self, tw: tk.Text, indices: list[int]) -> None:
         """Insert the text of the given bubbles, tagging every word with its bubble/word index.
@@ -1229,15 +1314,25 @@ class Bubble(ctk.CTkFrame):
             self._fit(tw, tw.winfo_width(), force=True)
 
     @staticmethod
-    def _word_at(tw: tk.Text, event) -> tuple[int, int] | None:
+    def _word_at_xy(tw: tk.Text, x: int, y: int) -> tuple[int, int] | None:
         """(bubble, word) index under the pointer, else the nearest neighbour."""
-        idx = tw.index(f"@{event.x},{event.y}")
+        idx = tw.index(f"@{x},{y}")
         for probe in (idx, f"{idx}-1c", f"{idx}+1c"):
+            bbox = tw.bbox(probe)
+            if bbox is None:
+                continue
+            bx, by, bw, bh = bbox
+            if not (bx - 2 <= x <= bx + bw + 2 and by <= y <= by + bh):
+                continue
             for tag in tw.tag_names(probe):
                 m = WORD_TAG_RE.match(tag)
                 if m:
                     return int(m.group(1)), int(m.group(2))
         return None
+
+    @staticmethod
+    def _word_at(tw: tk.Text, event) -> tuple[int, int] | None:
+        return Bubble._word_at_xy(tw, event.x, event.y)
 
     def _set_hover(self, tw: tk.Text, hit: tuple[int, int] | None) -> None:
         if hit == tw._wordy_hover:
@@ -1253,7 +1348,10 @@ class Bubble(ctk.CTkFrame):
     def _on_motion(self, tw: tk.Text, event) -> None:
         if self.edit_widget is tw:
             return
-        self._set_hover(tw, self._word_at(tw, event))
+        hit = self._word_at(tw, event)
+        self._set_hover(tw, hit)
+        if tw is self._text:
+            self._set_bubble_hover(hit is None)
 
     def _on_leave(self, tw: tk.Text) -> None:
         if self.edit_widget is not tw:
@@ -1314,6 +1412,7 @@ class Bubble(ctk.CTkFrame):
         if tw is None:
             return
         self._set_hover(tw, None)
+        self._set_bubble_hover(False)
         self._editing_index = index
         self.edit_widget = tw
         tw.configure(
@@ -1492,18 +1591,18 @@ class ChatView(ctk.CTkFrame):
         for row, (name, indices) in enumerate(groups):
             color_i = name_color.get(name, len(speaker_ids))
             accent = speaker_color(color_i)
-            widget = old.pop((tuple(indices), name, accent), None)
+            left = name == left_name
+            widget = old.pop((tuple(indices), name, accent, left), None)
             if widget is None:
-                widget = Bubble(self._chat, self, indices, name, accent)
+                widget = Bubble(self._chat, self, indices, name, accent, left=left)
             else:
                 widget.refresh()
-            left = name == left_name
             widget.grid(
                 row=row,
                 column=0 if left else 1,
                 sticky="ew",
-                padx=(12, 6) if left else (6, 12),
-                pady=4,
+                padx=0,
+                pady=0,
             )
             self._bubbles.append(widget)
             for i in indices:
