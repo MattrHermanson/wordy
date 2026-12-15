@@ -3,11 +3,11 @@
 import tkinter as tk
 
 import customtkinter as ctk
-from PIL import Image, ImageTk
 
-from wordy.config import ICON_SIZE, asset
+from wordy.config import ICON_SIZE
 from wordy.help_tips import TipSpec
 from wordy.theme import resolve, theme
+from wordy.utils import load_photo_icon
 
 
 class TipPopup(ctk.CTkFrame):
@@ -17,7 +17,6 @@ class TipPopup(ctk.CTkFrame):
     PADDING = 14
     MARGIN = 8
     DISMISS_ICON = "xmark-solid-full.png"  # placeholder until a close icon is chosen
-    DISMISS_SIZE = (ICON_SIZE[0] // 2, ICON_SIZE[1] // 2)  # half the Scrubber icon size
 
     def __init__(
         self,
@@ -54,7 +53,7 @@ class TipPopup(ctk.CTkFrame):
         if body_font is None:
             body_font = ctk.CTkFont(family="Arial", size=12)
 
-        button_width, button_height = self.DISMISS_SIZE
+        button_width, button_height = ICON_SIZE
         title_width = inner_width - button_width - 8
         self._title_label = ctk.CTkLabel(
             self,
@@ -80,7 +79,7 @@ class TipPopup(ctk.CTkFrame):
         )
         self._body_label.pack(fill="x", padx=self.PADDING, pady=(0, self.PADDING))
 
-        self._dismiss_icon = self._load_dismiss_icon()
+        self._dismiss_icon = load_photo_icon(self.DISMISS_ICON, ICON_SIZE, resolve("background"))
         # A plain Label gives exact pixel dimensions; CTkButton enforces a larger minimum size.
         self._button = tk.Label(
             self,
@@ -127,13 +126,6 @@ class TipPopup(ctk.CTkFrame):
         except tk.TclError:
             pass
         self._place_job = None
-
-    def _load_dismiss_icon(self) -> ImageTk.PhotoImage:
-        image = Image.open(asset(self.DISMISS_ICON)).convert("RGBA")
-        image = image.resize(self.DISMISS_SIZE, Image.Resampling.LANCZOS)
-        solid = Image.new("RGBA", image.size, resolve("background"))
-        solid.putalpha(image.getchannel("A"))
-        return ImageTk.PhotoImage(solid)
 
     def _on_dismiss_click(self, _event=None) -> str:
         self._handle_dismiss()

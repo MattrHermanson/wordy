@@ -72,7 +72,7 @@ TipSpec(
 - `uv run main --reset-tips --tour --open sample/call-audio.mp3` — skip the file dialog to iterate on `transcript_ready` tips. With `--open`, the `launch` tip may be skipped because the app is already busy by the time it fires.
 - Manual reset: delete `help_tips.json`, or remove a single tip's id from `"seen"` to replay just that tip. There is no in-app reset UI.
 - Visual tuning: `TipPopup.WIDTH`, `PADDING`, and `MARGIN` in `tip_popup.py` control the card; colors come from `theme.py`, and fonts come from `FONT_BODY` / `FONT_STATUS` (so text-size settings apply live). `SHOW_DELAY_MS` in `TipManager` controls the show delay.
-- The dismiss control uses `TipPopup.DISMISS_ICON` (currently `pause-solid-full.png` as a placeholder) at `DISMISS_SIZE`, half of `ICON_SIZE` (8×8 px). It is a plain `tk.Label` acting as a button because `CTkButton` enforces a larger minimum size; keep the exact 8×8 footprint if you swap the icon.
+- The dismiss control uses `TipPopup.DISMISS_ICON` at `ICON_SIZE` (16×16 px), loaded via `utils.load_photo_icon`. It is a plain `tk.Label` acting as a button because `CTkButton` enforces a larger minimum size; keep the exact 16×16 footprint if you swap the icon.
 
 ## Implementation vs. design.md
 

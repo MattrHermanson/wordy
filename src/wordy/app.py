@@ -9,8 +9,6 @@
 # 6. UI freeze when combining large amount of bubbles (e.i. 2 -> 1 speaker)
 # 7. No undo for combining speakers
 # 8. No undo for text edit
-# 9. no "got it" confirmation in help tips, just look for action instead
-# 10. speaker editing should behave the same as text editing. seamless
 
 import os
 import queue
@@ -34,6 +32,7 @@ from wordy.session import SessionManager
 from wordy.settings import SettingsStore
 from wordy.settings_window import SettingsWindow
 from wordy.theme import resolve, speaker_color, theme
+from wordy.tooltip import HoverTooltip
 from wordy.utils import load_icon
 
 STAGES = ["decode", "transcribe", "diarize", "ready"]
@@ -112,6 +111,7 @@ class App(tk.Tk):
         self._last_export_dir: str | None = None
         self._time_start: float | None = None
         self._settings_window: SettingsWindow | None = None
+        self._transcribe_ack: threading.Event | None = None
         self.tips = TipManager(
             self,
             reset_tips=reset_tips,
@@ -259,8 +259,17 @@ class App(tk.Tk):
 
         self._stage_status = {stage: "queued" for stage in STAGES}
         self._stage_fraction = {}
+        stages = {"transcribe": "pending", "diarize": "pending"}
+        saved_windows: list[dict] = []
+        saved_words: list[dict] = []
         if has_saved_session:
-            self._stage_status.update(transcribe="done", diarize="done")
+            stages = dict(self.session.stages)
+            saved_windows = list(self.session.whisper.get("windows", []))
+            saved_words = list(self.session.transcript_words)
+            if stages["transcribe"] == "done":
+                self._stage_status["transcribe"] = "done"
+            if stages["diarize"] == "done":
+                self._stage_status["diarize"] = "done"
 
         self.busy = True
         self._time_start = time.monotonic()
@@ -273,38 +282,71 @@ class App(tk.Tk):
         self._render_stages()
         self._show_main_screen()
 
-        self._start_worker(path, need_transcribe=not has_saved_session)
+        self._start_worker(path, stages, saved_windows, saved_words)
         self._schedule_poll()
 
-    def _start_worker(self, path: str, need_transcribe: bool) -> None:
-        """Decode and optionally transcribe off the UI thread; the worker only sends queue
-        messages, all widget/session changes happen on the Tk thread."""
+    def _start_worker(
+        self,
+        path: str,
+        stages: dict[str, str],
+        saved_windows: list[dict],
+        saved_words: list[dict],
+    ) -> None:
+        """Decode and process only unfinished stages off the UI thread; the worker only sends
+        queue messages, all widget/session changes happen on the Tk thread."""
         event_queue = self._q
         force_cpu = self.force_cpu or self.settings.get("processing_device") == "cpu"
         batch_size = int(self.settings.get("whisper_batch_size"))
+        transcribe_ack = threading.Event()
+        self._transcribe_ack = transcribe_ack
 
         def work() -> None:
             try:
                 event_queue.put(("stage", "decode", "active"))
                 audio = load_audio(path)
                 event_queue.put(("stage", "decode", "done"))
+                duration = len(audio) / SAMPLE_RATE
 
-                result = None
-                if need_transcribe:
+                words = saved_words
+                if stages["transcribe"] != "done":
                     # Heavy imports are delayed until a transcription is actually needed.
-                    from wordy.transcribe import transcribe
+                    from wordy.transcribe import transcribe_words
 
                     device = pick_device(force_cpu)
-                    result = transcribe(
+                    words, meta = transcribe_words(
                         audio,
                         device,
+                        saved_windows=saved_windows,
                         on_stage_status=lambda stage, status: event_queue.put(
                             ("stage", stage, status)
                         ),
                         on_progress=lambda stage, fraction: event_queue.put(
                             ("progress", stage, fraction)
                         ),
+                        on_checkpoint=lambda windows, metadata: event_queue.put(
+                            ("checkpoint", windows, metadata)
+                        ),
                         batch_size=batch_size,
+                    )
+                    event_queue.put(("transcribe_done", words, meta))
+                    transcribe_ack.wait()
+
+                result = None
+                if stages["diarize"] != "done":
+                    from wordy.transcribe import diarize_words
+
+                    device = pick_device(force_cpu)
+                    result = diarize_words(
+                        audio,
+                        device,
+                        words,
+                        duration,
+                        on_stage_status=lambda stage, status: event_queue.put(
+                            ("stage", stage, status)
+                        ),
+                        on_progress=lambda stage, fraction: event_queue.put(
+                            ("progress", stage, fraction)
+                        ),
                     )
 
                 event_queue.put(("done", audio, result))
@@ -340,6 +382,20 @@ class App(tk.Tk):
                 stage, fraction = message[1], message[2]
                 self._stage_fraction[stage] = fraction
                 self.main_screen.status.update_status(progress=self._stage_progress())
+            elif kind == "checkpoint":
+                windows, metadata = message[1], message[2]
+                if self.session is not None:
+                    self.session.save_checkpoint(windows, metadata)
+            elif kind == "transcribe_done":
+                words, metadata = message[1], message[2]
+                try:
+                    if self.session is not None:
+                        self.session.save_transcript(words, metadata)
+                finally:
+                    ack = self._transcribe_ack
+                    self._transcribe_ack = None
+                    if ack is not None:
+                        ack.set()
             elif kind == "done":
                 self._finish(message[1], message[2])
                 return
@@ -372,11 +428,11 @@ class App(tk.Tk):
                 audio, SAMPLE_RATE, self.settings.get("audio_output_device")
             )
             if result is not None:
-                session.bubbles = result["bubbles"]
-                session.speakers = result["speakers"]
-
-            session.duration = self.playback.duration
-            session.save()
+                session.save_final(
+                    result["bubbles"], result["speakers"], duration=self.playback.duration
+                )
+            else:
+                session.save_final(duration=self.playback.duration)
 
             self.main_screen.chat.attach(session, self.playback)
             self.main_screen.scrubber.set_total_duration(self.playback.duration)
@@ -394,6 +450,9 @@ class App(tk.Tk):
 
     def _handle_worker_error(self, error_text: str) -> None:
         self.busy = False
+        if self._transcribe_ack is not None:
+            self._transcribe_ack.set()
+            self._transcribe_ack = None
         if self.playback is not None:
             try:
                 self.playback.stop()
@@ -509,11 +568,27 @@ class App(tk.Tk):
         else:
             messagebox.showerror("Export failed", "Could not write the .txt file.")
 
+    def _drain_worker_checkpoints(self) -> None:
+        """Persist any completed checkpoints still sitting in the worker queue on quit."""
+        while True:
+            try:
+                message = self._q.get_nowait()
+            except queue.Empty:
+                return
+            kind = message[0]
+            if self.session is None:
+                continue
+            if kind == "checkpoint":
+                self.session.save_checkpoint(message[1], message[2])
+            elif kind == "transcribe_done":
+                self.session.save_transcript(message[1], message[2])
+
     def on_quit(self) -> None:
         if self._closing:
             return
         self._closing = True
         self._commit_all_edits()
+        self._drain_worker_checkpoints()
 
         for job in (self._poll_job, self._tick_job):
             if job is not None:
@@ -529,6 +604,9 @@ class App(tk.Tk):
                 pass
         if self.session is not None and self.session.is_dirty():
             self.session.flush()
+        if self._transcribe_ack is not None:
+            self._transcribe_ack.set()
+            self._transcribe_ack = None
         self.tips.close()
         ctk.AppearanceModeTracker.remove(self._apply_theme)
         self.destroy()
@@ -864,11 +942,13 @@ WORD_TAG_RE = re.compile(r"^b(\d+)_w(\d+)$")  # tag name: b<bubble index>_w<word
 
 
 class Bubble(ctk.CTkFrame):
-    """One speaker turn: header (any click renames the speaker) plus merged bubble text. Text is
-    edited in place in the same tk.Text widget so wrapping and styling never change."""
+    """One speaker turn: header (any click renames the speaker) plus merged bubble text. Both the
+    speaker name and the transcript are edited in place in the same tk.Text widget so styling and
+    layout never change."""
 
     BODY_FG = theme("text")  # (light mode, dark mode)
     BODY_BG = theme("surface")
+    SPEAKER_TIP = "Click to rename speaker — updates all of their lines."
 
     def __init__(
         self, parent, chat: ChatView, indices: list[int], speaker_name: str, accent: tuple[str, str]
@@ -877,12 +957,14 @@ class Bubble(ctk.CTkFrame):
         self.chat = chat
         self.indices = list(indices)
         self.speaker_name = speaker_name
+        self.accent = accent
         # Lets ChatView reuse unchanged widgets, including when a bubble changes lane.
         self.key = (tuple(self.indices), self.speaker_name, accent)
         self.edit_widget: tk.Text | None = None  # same as _text while text is being edited
-        self.speaker_entry: ctk.CTkEntry | None = None  # set while the speaker name is edited
         self._text: tk.Text | None = None
         self._editing_index: int | None = None
+        self._editing_speaker = False
+        self._speaker_hover = False
         self._span_marks: dict[int, tuple[str, str]] = {}  # bubble index -> start/end mark names
         self._text_sig: tuple | None = None  # texts last rendered; None forces a rebuild
         # tk.Text does no DPI scaling of its own, so scale its font to match the CTk widgets.
@@ -890,18 +972,41 @@ class Bubble(ctk.CTkFrame):
         self._text_font = tkfont.Font(
             family=FONT_BODY.cget("family"), size=-round(FONT_BODY.cget("size") * scale)
         )
+        self._speaker_font = tkfont.Font(
+            family=FONT_SPEAKER.cget("family"),
+            size=-round(FONT_SPEAKER.cget("size") * scale),
+            weight=FONT_SPEAKER.cget("weight"),
+        )
 
         self.columnconfigure(0, weight=1)
-        self.speaker_label = ctk.CTkLabel(
+        self.speaker_label = tk.Text(
             self,
-            text="",
-            anchor="w",
-            text_color=accent,
-            font=FONT_SPEAKER,
+            width=1,
+            height=1,
+            wrap="none",
+            font=self._speaker_font,
+            borderwidth=0,
+            highlightthickness=0,
+            padx=0,
+            pady=0,
+            cursor="arrow",
+            insertwidth=0,
         )
+        self._apply_speaker_theme()
         self.speaker_label.grid(row=0, column=0, sticky="ew", padx=12, pady=(8, 0))
-        for seq in ("<Button-1>", *RIGHT_CLICK_EVENTS):
-            self.speaker_label.bind(seq, self._on_speaker_click)
+        self.speaker_label.bind("<Button-1>", self._on_speaker_click)
+        for seq in RIGHT_CLICK_EVENTS:
+            self.speaker_label.bind(seq, self._on_speaker_right_click)
+        self.speaker_label.bind("<Motion>", self._on_speaker_motion)
+        self.speaker_label.bind("<Leave>", self._on_speaker_leave)
+        self.speaker_label.bind("<Return>", self._on_speaker_return)
+        self.speaker_label.bind("<KP_Enter>", self._on_speaker_return)
+        self.speaker_label.bind("<Escape>", self._on_speaker_escape)
+        self.speaker_label.bind("<FocusOut>", self._on_speaker_focus_out)
+        self.chat.bind_wheel(self.speaker_label)
+        self._speaker_tooltip = HoverTooltip(
+            self.speaker_label, self.SPEAKER_TIP, font=FONT_STATUS
+        )
 
         self.text_container = ctk.CTkFrame(self, fg_color="transparent", corner_radius=0)
         self.text_container.grid(row=1, column=0, sticky="ew", padx=12, pady=(2, 10))
@@ -909,49 +1014,126 @@ class Bubble(ctk.CTkFrame):
 
         self.refresh()
 
-    def _on_speaker_click(self, _event=None) -> str:
+    def _speaker_accent(self) -> str:
+        return self.accent[1] if ctk.get_appearance_mode() == "Dark" else self.accent[0]
+
+    def _apply_speaker_theme(self) -> None:
+        accent = self._speaker_accent()
+        background = resolve("surface")
+        self.speaker_label.configure(
+            fg=accent,
+            bg=background,
+            insertbackground=accent,
+            selectbackground=resolve("accent"),
+            selectforeground=resolve("background"),
+        )
+        self.speaker_label.tag_configure("speaker_hover", underline=True)
+
+    def _speaker_name_end(self) -> str:
+        return f"1.0 + {len(self.speaker_name)}c"
+
+    def _set_speaker_hover(self, hover: bool) -> None:
+        if hover == self._speaker_hover:
+            return
+        self._speaker_hover = hover
+        tw = self.speaker_label
+        if hover:
+            tw.tag_add("speaker_hover", "1.0", self._speaker_name_end())
+            tw.configure(cursor="hand2")
+        else:
+            tw.tag_remove("speaker_hover", "1.0", "end")
+            if not self._editing_speaker:
+                tw.configure(cursor="arrow")
+
+    def _over_speaker_name(self, event) -> bool:
+        if self._editing_speaker:
+            return False
+        idx = self.speaker_label.index(f"@{event.x},{event.y}")
+        return self.speaker_label.compare(idx, "<", self._speaker_name_end())
+
+    def _on_speaker_motion(self, event) -> None:
+        if self._editing_speaker:
+            if self._speaker_hover:
+                self._set_speaker_hover(False)
+            return
+        self._set_speaker_hover(self._over_speaker_name(event))
+
+    def _on_speaker_leave(self, _event=None) -> None:
+        if not self._editing_speaker:
+            self._set_speaker_hover(False)
+
+    def _on_speaker_click(self, _event=None) -> str | None:
+        if self._editing_speaker:
+            return None  # edit mode: let Tk place the caret / select text normally
         self.chat.enter_speaker_edit(self.indices)
         return "break"  # keep the window-wide click handler from committing this new edit
 
-    def enter_speaker_edit(self) -> None:
-        """Replace the speaker label with an entry in the same header cell."""
-        if self.speaker_entry is not None:
-            self.speaker_entry.focus_set()
-            return
-        accent = self.speaker_label.cget("text_color")
-        self.speaker_label.grid_remove()
-        entry = ctk.CTkEntry(
-            self,
-            font=FONT_SPEAKER,
-            text_color=accent,
-            fg_color=self.BODY_BG,
-            border_color=accent,
-            border_width=1,
-            corner_radius=4,
-        )
-        entry.insert(0, self.speaker_name)
-        entry.grid(row=0, column=0, sticky="ew", padx=12, pady=(8, 0))
-        entry.bind("<Return>", lambda e: self.chat.request_speaker_commit())
-        entry.bind("<Escape>", lambda e: self.chat.request_speaker_cancel())
-        entry.bind("<FocusOut>", lambda e: self.chat.request_speaker_commit())
-        self.speaker_entry = entry
-        entry.focus_set()
-        entry.select_range(0, "end")
-        entry.icursor("end")
+    def _on_speaker_right_click(self, _event=None) -> str:
+        if not self._editing_speaker:
+            self.chat.enter_speaker_edit(self.indices)
+        return "break"
 
-    def leave_speaker_edit(self) -> None:
-        """Remove the inline entry and restore the speaker label."""
-        if self.speaker_entry is not None:
-            self.speaker_entry.destroy()
-            self.speaker_entry = None
-        self.speaker_label.grid()
+    def _on_speaker_return(self, _event=None) -> str:
+        if self._editing_speaker:
+            self.chat.request_speaker_commit()
+        return "break"
 
-    def refresh(self) -> None:
+    def _on_speaker_escape(self, _event=None) -> str:
+        if self._editing_speaker:
+            self.chat.request_speaker_cancel()
+        return "break"
+
+    def _on_speaker_focus_out(self, _event=None) -> None:
+        if self._editing_speaker:
+            self.chat.request_speaker_commit()
+
+    def _render_speaker(self) -> None:
         first = self.chat.get_bubble(self.indices[0])
         last = self.chat.get_bubble(self.indices[-1])
-        self.speaker_label.configure(
-            text=f"{self.speaker_name}   {fmt(first['start'])} - {fmt(last['end'])}"
+        tw = self.speaker_label
+        tw.tag_remove("speaker_hover", "1.0", "end")
+        tw.tag_remove("sel", "1.0", "end")
+        tw.configure(state="normal")
+        tw.delete("1.0", "end")
+        tw.insert(
+            "1.0",
+            f"{self.speaker_name}   {fmt(first['start'])} - {fmt(last['end'])}",
         )
+        tw.configure(state="disabled", insertwidth=0, cursor="arrow")
+
+    def enter_speaker_edit(self) -> None:
+        """Turn the speaker header's tk.Text into an editor in place."""
+        if self._editing_speaker:
+            self.speaker_label.focus_set()
+            return
+        self._editing_speaker = True
+        self._speaker_tooltip.hide()
+        self._set_speaker_hover(False)
+        tw = self.speaker_label
+        tw.configure(state="normal")
+        tw.delete("1.0", "end")
+        tw.insert("1.0", self.speaker_name)
+        tw.tag_remove("sel", "1.0", "end")
+        tw.configure(insertwidth=2, cursor="xterm")
+        tw.focus_set()
+        tw.tag_add("sel", "1.0", "end-1c")
+        tw.mark_set("insert", "end-1c")
+
+    def edited_speaker_name(self) -> str:
+        if not self._editing_speaker:
+            return self.speaker_name
+        return self.speaker_label.get("1.0", "end-1c")
+
+    def leave_speaker_edit(self) -> None:
+        """Leave in-place speaker editing and restore the header."""
+        if not self._editing_speaker:
+            return
+        self._editing_speaker = False
+        self._render_speaker()
+
+    def refresh(self) -> None:
+        if not self._editing_speaker:
+            self._render_speaker()
         if self._text_sig != self._current_sig():
             self.show_text()
 
@@ -976,9 +1158,13 @@ class Bubble(ctk.CTkFrame):
         tw.configure(state="disabled", insertwidth=0, cursor="xterm")
 
     def refresh_font(self) -> None:
-        """Update the tk.Text font and row height after the global body font size changes."""
+        """Update the tk.Text fonts and body row height after global font size changes."""
         scale = ctk.ScalingTracker.get_widget_scaling(self)
         self._text_font.configure(size=-round(FONT_BODY.cget("size") * scale))
+        self._speaker_font.configure(
+            size=-round(FONT_SPEAKER.cget("size") * scale),
+            weight=FONT_SPEAKER.cget("weight"),
+        )
         if self._text is not None:
             self._text.configure(font=self._text_font)
             self._fit(self._text, self._text.winfo_width(), force=True)
@@ -1035,6 +1221,9 @@ class Bubble(ctk.CTkFrame):
 
     def _set_appearance_mode(self, mode_string: str) -> None:
         super()._set_appearance_mode(mode_string)
+        speaker = getattr(self, "speaker_label", None)
+        if isinstance(speaker, tk.Text):
+            self._apply_speaker_theme()
         tw = getattr(self, "_text", None)
         if isinstance(tw, tk.Text):
             self._apply_text_theme(tw)
@@ -1226,9 +1415,9 @@ class Bubble(ctk.CTkFrame):
 
 
 class ChatView(ctk.CTkFrame):
-    """Transcript view. Header: any click edits the speaker name; word: click edits at that word,
-    right-click plays with the configured context. Word tags are b<bubble>_w<word>, mapping to
-    bubble["words"][N]."""
+    """Transcript view. Header: any click edits the speaker name in place; word: click edits at
+    that word, right-click plays with the configured context. Word tags are b<bubble>_w<word>,
+    mapping to bubble["words"][N]."""
 
     def __init__(
         self,
@@ -1432,7 +1621,7 @@ class ChatView(ctk.CTkFrame):
         widget = self._speaker_edit_widget
         if widget is None:
             return
-        new_name = widget.speaker_entry.get().strip() if widget.speaker_entry is not None else ""
+        new_name = widget.edited_speaker_name().strip()
         current = widget.speaker_name
         self._speaker_edit_widget = None
         widget.leave_speaker_edit()
@@ -1601,7 +1790,7 @@ class ChatView(ctk.CTkFrame):
             if widget is not None:
                 edit_widget = widget.edit_widget
         if edit_widget is None and self._speaker_edit_widget is not None:
-            edit_widget = self._speaker_edit_widget.speaker_entry
+            edit_widget = self._speaker_edit_widget.speaker_label
         if edit_widget is None or str(event.widget).startswith(str(edit_widget)):
             return
         self.after_idle(self._commit_active)
