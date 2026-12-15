@@ -101,6 +101,22 @@ SETTINGS: tuple[Setting, ...] = (
         ),
     ),
     Setting(
+        key="transition_curve",
+        page="general",
+        label="Motion curve",
+        description=(
+            "Easing used when the playhead and transcript move to a new position. Snappy starts "
+            "quickly, natural eases in and out, and linear moves at a constant speed."
+        ),
+        kind="choice",
+        default="natural",
+        choices=(
+            Choice("Snappy", "snappy"),
+            Choice("Natural", "natural"),
+            Choice("Linear", "linear"),
+        ),
+    ),
+    Setting(
         key="text_size",
         page="general",
         label="Text size",

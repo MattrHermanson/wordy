@@ -24,6 +24,7 @@ from tkinter import filedialog, messagebox
 
 import customtkinter as ctk
 
+from wordy.app.animation import Tween, curve_for
 from wordy.app.help_tips import TipManager
 from wordy.app.settings_window import SettingsWindow
 from wordy.app.theme import _mix, resolve, speaker_color, theme
@@ -480,6 +481,7 @@ class App(tk.Tk):
     def on_stop(self) -> None:
         if self.playback is not None:
             self.playback.stop()
+        self.main_screen.scrubber.cancel_position_animation()
         self.main_screen.scrubber.set_playing(False)
         self.main_screen.scrubber.update_position(0.0)
 
@@ -501,7 +503,7 @@ class App(tk.Tk):
             return
         applied = self.playback.play(start, end)
         scrubber = self.main_screen.scrubber
-        scrubber.update_position(self.playback.position() if applied is None else applied)
+        scrubber.animate_position(self.playback.position() if applied is None else applied)
         scrubber.set_playing(self.playback.is_playing)
 
     def _tick(self) -> None:
@@ -633,6 +635,7 @@ class MainScreen(ctk.CTkFrame):
             on_play=app.on_play,
             on_pause=app.on_pause,
             on_stop=app.on_stop,
+            settings=app.settings,
         )
 
         self.columnconfigure(0, weight=1)
@@ -1461,6 +1464,7 @@ class ChatView(ctk.CTkFrame):
     mapping to bubble["words"][N]."""
 
     SCROLL_TOP_MARGIN = 16
+    SCROLL_STEP = 24  # pixels per wheel unit
 
     def __init__(
         self,
@@ -1486,6 +1490,9 @@ class ChatView(ctk.CTkFrame):
         self._edit_mode_index: int | None = None  # transcript bubble being edited
         self._speaker_edit_widget: Bubble | None = None  # bubble whose speaker is being renamed
         self._wheel_accum = 0.0
+        self._scroll_tween: Tween | None = None
+        self._scroll_from = 0.0
+        self._scroll_target = 0.0
 
         self._canvas = tk.Canvas(
             self,
@@ -1493,7 +1500,7 @@ class ChatView(ctk.CTkFrame):
             width=800,
             height=400,
             bg=resolve("background"),
-            yscrollincrement=24,
+            yscrollincrement=1,
         )
         self._vbar = tk.Scrollbar(self, command=self._canvas.yview)
         self._chat = tk.Frame(self._canvas, bg=resolve("background"))
@@ -1561,6 +1568,7 @@ class ChatView(ctk.CTkFrame):
         """Render contiguous same-name bubbles as one Bubble in that name's lane, reusing
         unchanged widgets and committing any edit first. The first name is on the left; the rest
         are on the right."""
+        self._cancel_scroll_animation()
         self._commit_active()
         self._bubble_data = bubbles
         self._speakers = speakers
@@ -1619,6 +1627,7 @@ class ChatView(ctk.CTkFrame):
             stale.destroy()
 
     def clear_bubbles(self) -> None:
+        self._cancel_scroll_animation()
         self._commit_active()
         for w in self._bubbles:
             w.destroy()
@@ -1627,8 +1636,32 @@ class ChatView(ctk.CTkFrame):
         self._bubble_data = []
         self._canvas.yview_moveto(0)
 
+    def _cancel_scroll_animation(self) -> None:
+        tween = self._scroll_tween
+        self._scroll_tween = None
+        if tween is not None:
+            tween.cancel()
+
+    def _apply_scroll_offset(self, offset: float) -> None:
+        bbox = self._canvas.bbox("all")
+        if not bbox:
+            return
+        height = bbox[3] - bbox[1]
+        viewport = self._canvas.winfo_height()
+        offset = max(0.0, min(float(offset), float(max(0, height - viewport))))
+        self._canvas.yview_moveto(offset / height)
+
+    def _scroll_frame(self, progress: float) -> None:
+        offset = self._scroll_from + (self._scroll_target - self._scroll_from) * progress
+        self._apply_scroll_offset(offset)
+
+    def _finish_scroll(self) -> None:
+        self._scroll_tween = None
+        self._apply_scroll_offset(self._scroll_target)
+
     def scroll_to_time(self, seconds: float) -> None:
-        """Scroll the bubble containing seconds, or the next upcoming bubble, near the top."""
+        """Animate the bubble containing seconds, or the next upcoming bubble, near the top."""
+        self._cancel_scroll_animation()
         index = self._bubble_index_at(seconds)
         widget = self._bubble_for.get(index) if index is not None else None
         if widget is None:
@@ -1641,9 +1674,19 @@ class ChatView(ctk.CTkFrame):
         viewport = self._canvas.winfo_height()
         if height <= viewport:
             return
-        offset = widget.winfo_y() - self.SCROLL_TOP_MARGIN
-        offset = max(0.0, min(float(offset), float(height - viewport)))
-        self._canvas.yview_moveto(offset / height)
+        target = widget.winfo_y() - self.SCROLL_TOP_MARGIN
+        self._scroll_target = max(0.0, min(float(target), float(height - viewport)))
+        self._scroll_from = self._canvas.yview()[0] * height
+        if abs(self._scroll_target - self._scroll_from) < 0.5:
+            self._apply_scroll_offset(self._scroll_target)
+            return
+        self._scroll_tween = Tween(
+            self,
+            curve=curve_for(self.settings.get("transition_curve")),
+            on_frame=self._scroll_frame,
+            on_done=self._finish_scroll,
+        )
+        self._scroll_tween.start()
 
     def _bubble_index_at(self, seconds: float) -> int | None:
         """Index of the bubble spanning seconds, falling back to the next bubble or the last."""
@@ -1888,7 +1931,8 @@ class ChatView(ctk.CTkFrame):
             units = int(self._wheel_accum)
             self._wheel_accum -= units
         if units:
-            self._canvas.yview_scroll(units, "units")
+            self._cancel_scroll_animation()
+            self._canvas.yview_scroll(units * self.SCROLL_STEP, "units")
 
     def _bind_touchpad(self) -> None:
         """Tk 9 sends trackpad scrolling as <TouchpadScroll>, not <MouseWheel>."""
@@ -1911,6 +1955,7 @@ class ChatView(ctk.CTkFrame):
         total = bbox[3] - bbox[1]
         if total <= self._canvas.winfo_height():
             return
+        self._cancel_scroll_animation()
         # dy is in pixels; move the view by -dy, like Tk's own bindings do
         self._canvas.yview_moveto(self._canvas.yview()[0] - dy / total)
 
@@ -1933,6 +1978,7 @@ class Scrubber(ctk.CTkFrame):
         on_play=None,
         on_pause=None,
         on_stop=None,
+        settings: SettingsStore | None = None,
     ) -> None:
         super().__init__(
             parent, height=self.SCRUBBER_HEIGHT, corner_radius=0, fg_color=theme("background")
@@ -1943,11 +1989,16 @@ class Scrubber(ctk.CTkFrame):
         self._play_callback = on_play
         self._pause_callback = on_pause
         self._stop_callback = on_stop
+        self.settings = settings if settings is not None else SettingsStore()
 
         self._is_playing = False
         self._dragging = False
         self._total_duration: float | None = None
-        self._current_position = 0.0
+        self._current_position = 0.0  # logical playback/seek position
+        self._display_position = 0.0  # may trail the logical position during animation
+        self._position_tween: Tween | None = None
+        self._position_from = 0.0
+        self._position_target = 0.0
 
         self.columnconfigure(0, weight=0)
         self.columnconfigure(1, weight=1)
@@ -2041,21 +2092,22 @@ class Scrubber(ctk.CTkFrame):
         if seconds is None:
             return
         self._dragging = True
-        self._on_seek(seconds, notify=False)
+        # Direct manipulation of the playhead always snaps to the pointer; only transcript
+        # playback eases the playhead to a new position.
+        self._set_position_direct(seconds)
 
     def _on_mouse_drag(self, event) -> None:
         if not self._dragging:
             return
         seconds = self._position_from_event(event)
         if seconds is not None:
-            self._on_seek(seconds, notify=False)
+            self._set_position_direct(seconds)
 
     def _on_mouse_up(self, _event=None) -> None:
         if not self._dragging:
             return
         self._dragging = False
         self._current_position = self._clamp_position(self._current_position)
-        self._refresh()
 
         # Commit the final position once, after the drag. App decides whether to restart audio
         # or just move the paused playhead.
@@ -2070,8 +2122,11 @@ class Scrubber(ctk.CTkFrame):
     def play(self) -> None:
         if not self._total_duration:
             return
+        self.cancel_position_animation()
         if self._current_position >= self._total_duration:
             self._current_position = 0.0
+        self._display_position = self._current_position
+        self._refresh()
         self.set_playing(True)
         if self._play_callback is not None:
             self._play_callback()
@@ -2088,8 +2143,10 @@ class Scrubber(ctk.CTkFrame):
         self.play_button.configure(image=self.pause_icon if self._is_playing else self.play_icon)
 
     def set_total_duration(self, duration: float | None) -> None:
+        self.cancel_position_animation()
         self._total_duration = max(0.0, float(duration or 0.0)) or None
         self._current_position = self._clamp_position(self._current_position)
+        self._display_position = self._current_position
         self._refresh()
 
     def get_position(self) -> float:
@@ -2100,13 +2157,59 @@ class Scrubber(ctk.CTkFrame):
         if self._dragging:
             return
         self._current_position = self._clamp_position(float(position))
+        if self._position_tween is not None:
+            self._position_target = self._current_position
+            return
+        self._display_position = self._current_position
         self._refresh()
 
-    def _on_seek(self, seconds: float, notify: bool = True) -> None:
-        self._current_position = self._clamp_position(float(seconds))
+    def animate_position(self, position: float) -> None:
+        """Move the displayed playhead to position with the configured easing curve."""
+        self._cancel_position_animation()
+        target = self._clamp_position(float(position))
+        self._current_position = target
+        self._position_from = self._display_position
+        self._position_target = target
+        if abs(target - self._position_from) < 0.001:
+            self._display_position = target
+            self._refresh()
+            return
+        self._position_tween = Tween(
+            self,
+            curve=curve_for(self.settings.get("transition_curve")),
+            on_frame=self._on_position_frame,
+            on_done=self._finish_position_animation,
+        )
+        self._position_tween.start()
+
+    def cancel_position_animation(self) -> None:
+        """Stop any playhead transition immediately, leaving the display where it is."""
+        self._cancel_position_animation()
+
+    def _cancel_position_animation(self) -> None:
+        tween = self._position_tween
+        self._position_tween = None
+        if tween is not None:
+            tween.cancel()
+
+    def _set_position_direct(self, position: float) -> None:
+        self._cancel_position_animation()
+        target = self._clamp_position(float(position))
+        self._current_position = target
+        self._display_position = target
         self._refresh()
-        if notify:
-            self._notify_seek()
+
+    def _on_position_frame(self, progress: float) -> None:
+        target = self._position_target
+        self._display_position = self._clamp_position(
+            self._position_from + (target - self._position_from) * progress
+        )
+        self._refresh()
+
+    def _finish_position_animation(self) -> None:
+        self._position_tween = None
+        self._display_position = self._clamp_position(self._position_target)
+        self._refresh()
 
     def _notify_seek(self) -> None:
         if self._seek_callback is not None:
@@ -2118,21 +2221,23 @@ class Scrubber(ctk.CTkFrame):
         return max(0.0, min(self._total_duration, position))
 
     def _get_time_label_text(self) -> str:
-        current = fmt(self._current_position)
+        current = fmt(self._display_position)
         total = fmt(self._total_duration or 0.0)
         return f"{current} / {total}"
 
     def _refresh(self) -> None:
         duration = self._total_duration
-        fraction = self._current_position / duration if duration else 0.0
+        fraction = self._display_position / duration if duration else 0.0
         fraction = max(0.0, min(1.0, fraction))
         self._bar.set(fraction)
         self._playhead.place(relx=fraction, rely=0.5, anchor="center")
         self._time_label.configure(text=self._get_time_label_text())
 
     def reset(self) -> None:
+        self._cancel_position_animation()
         self._dragging = False
         self.set_playing(False)
         self._total_duration = None
         self._current_position = 0.0
+        self._display_position = 0.0
         self._refresh()
