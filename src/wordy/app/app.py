@@ -119,6 +119,7 @@ class App(tk.Tk):
         self.main_screen.grid_remove()
         self.current = "nofile"
 
+        self.bind("<space>", self._on_space, add="+")
         self._bind_settings()
         self._render_stages()
         self.protocol("WM_DELETE_WINDOW", self.on_quit)
@@ -454,6 +455,12 @@ class App(tk.Tk):
     def _render_stages(self) -> None:
         stage_text = "   ".join(f"{stage}: {self._stage_status[stage]}" for stage in STAGES)
         self.main_screen.status.update_status(step=stage_text)
+
+    def _on_space(self, _event=None):
+        if self.playback is None or self.main_screen.chat.is_editing():
+            return None
+        self.main_screen.scrubber.toggle_playback()
+        return "break"
 
     def on_play(self) -> None:
         """Start or resume playback from the scrubber's selected position."""
@@ -1707,6 +1714,9 @@ class ChatView(ctk.CTkFrame):
             return None
         return self._bubbles[0].speaker_label
 
+    def is_editing(self) -> bool:
+        return self._edit_mode_index is not None or self._speaker_edit_widget is not None
+
     def enter_speaker_edit(self, indices: list[int]) -> None:
         """Edit the speaker name shown in a Bubble in place; commit any active edit first."""
         self._commit_active()
@@ -2114,6 +2124,9 @@ class Scrubber(ctk.CTkFrame):
         self._notify_seek()
 
     def _on_play_pause_click(self) -> None:
+        self.toggle_playback()
+
+    def toggle_playback(self) -> None:
         if self._is_playing:
             self.pause()
         else:
