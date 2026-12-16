@@ -1,0 +1,9 @@
+#!/bin/sh
+set -e
+
+cd "$(git rev-parse --show-toplevel)"
+
+ruff check .
+ruff format --check .
+uv run python scripts/check_rules.py
+uv run python -m unittest discover -s tests -q

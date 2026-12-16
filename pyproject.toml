@@ -32,6 +32,7 @@ reportUnusedCallResult = false
 
 [tool.ruff]
 line-length = 100
+required-version = "0.17.2"
 
 [tool.ruff.lint]
 ignore = [

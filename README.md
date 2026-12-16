@@ -148,6 +148,19 @@ uv run pyinstaller --clean --noconfirm Wordy.spec
 | Windows | `dist/Wordy/` |
 | Linux | `dist/Wordy/` |
 
+### macOS DMG installer
+
+With `dist/Wordy.app` built, install [create-dmg](https://github.com/sindresorhus/create-dmg) (requires Node.js 20 or later) and create a disk image:
+
+```bash
+npm install --global create-dmg
+create-dmg --overwrite --no-code-sign 'dist/Wordy.app' dist
+```
+
+The DMG is named after the app and its bundle version (for example, `dist/Wordy 0.1.0.dmg`). `--no-code-sign` skips signing the disk image; use it when you do not have an Apple Developer signing identity. The mounted image includes `Wordy.app` and an Applications shortcut, and its volume icon is composed from the app’s icon automatically. A DMG created this way is still unsigned and not notarized.
+
+If npm blocks native install scripts, install with `npm install --global --allow-scripts=fs-xattr,macos-alias create-dmg`.
+
 ---
 
 <p align="center">
