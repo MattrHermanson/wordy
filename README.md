@@ -1,9 +1,5 @@
 <p align="center">
-  <img src="assets/icon.png" width="128" alt="Wordy app icon">
-</p>
-
-<p align="center">
-  <img src="src/wordy/app/assets/wordmark-record-period.png" width="360" alt="Wordy">
+  <img src="src/wordy/app/assets/github-banner.png" width="100%" alt="Wordy — User-friendly transcription on any laptop">
 </p>
 
 <p align="center">
