@@ -85,9 +85,6 @@ Wordy for macOS is not signed or notarized by Apple, so macOS may block it the f
 
 ### Option 1: Via System Settings (Easiest for Non-Technical Users)
 
-> [!NOTE]
-> Starting in macOS Sequoia, Apple removed the old right-click → Open bypass, so users must approve the app in System Settings.
-
 1. Try to open the app normally by double-clicking it.
 2. When the security popup appears, click **Done** (or **OK** on older versions), not **Move to Trash**.
 3. Open **System Settings** from the Apple menu in the top-left corner.
