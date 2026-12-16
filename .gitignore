@@ -1,5 +1,9 @@
 sample/*
 .DS_Store
+
+# Bundled models are downloaded locally, not committed (see models/README.md)
+models/*
+!models/README.md
 # Virtual environment
 .venv/
 
