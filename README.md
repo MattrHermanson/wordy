@@ -2,11 +2,6 @@
   <img src="src/wordy/app/assets/github-banner.png" width="100%" alt="Wordy — User-friendly transcription on any laptop">
 </p>
 
-<p align="center">
-  <strong>A free transcription app that runs on any laptop.</strong><br>
-  A reliable tool so you can get back to writing.
-</p>
-
 Wordy turns recordings into clean, editable transcripts without sending your audio to the cloud. It runs fully offline on your own machine, splits conversations by speaker, and keeps the editing tools close to the words so you can move from audio to draft quickly.
 
 ## Why Wordy
@@ -19,14 +14,34 @@ Wordy turns recordings into clean, editable transcripts without sending your aud
 
 ## Features
 
-- Offline speech-to-text with Whisper word timestamps
-- Speaker diarization with PyAnnote
-- Editable transcript bubbles with speaker names and timestamps
-- Playback controls and a scrubber tied to the transcript
-- Automatic session saving so work can be resumed later
-- `.txt` export with optional speaker labels and timestamps
-- Local audio playback with configurable output device
-- Accessible type sizes and a warm, low-distraction interface
+<table>
+  <tr>
+    <td width="50%">
+      <h3>🎙️ Offline Transcription</h3>
+      Local speech-to-text powered by Whisper with word-level timestamps and PyAnnote speaker diarization.
+    </td>
+    <td width="50%">
+      <h3>💬 Editable Bubbles</h3>
+      Click into any transcript segment to fix text, rename speakers, or adjust timestamps.
+    </td>
+  </tr>
+  <tr>
+    <td width="50%">
+      <h3>⏯️ Synced Playback</h3>
+      Navigate audio effortlessly with a timeline scrubber tied to the transcript and selectable output devices.
+    </td>
+    <td width="50%">
+      <h3>💾 Auto-Save & Export</h3>
+      Automatic session persistence lets you resume anytime, with clean <code>.txt</code> export options when finished.
+    </td>
+  </tr>
+  <tr>
+    <td colspan="2">
+      <h3>🎨 Warm, Low-Distraction Interface</h3>
+      Built with accessible type sizes and a calm color palette to reduce eye strain during long editing sessions.
+    </td>
+  </tr>
+</table>
 
 ## Install
 
@@ -73,13 +88,3 @@ uv run pyinstaller --clean --noconfirm Wordy.spec
 ```
 
 Builds are created in `dist/`: `Wordy.app` on macOS, and `dist/Wordy/` on Windows and Linux. CI workflows in `.github/workflows/build.yml` produce platform artifacts on version tags and manual dispatch.
-
-## Under the hood
-
-- **UI:** Tkinter and CustomTkinter
-- **Transcription:** Whisper via `transformers`
-- **Diarization:** `pyannote.audio`
-- **Audio:** `librosa`, `soundfile`, and `sounddevice`
-- **Packaging:** PyInstaller, with bundled models and fonts
-
-Bundled typefaces are DM Sans, DM Serif Display, and Newsreader. See [STYLE.md](STYLE.md) for the visual system behind Wordy.
