@@ -77,6 +77,7 @@ def _tokens(palette: dict[str, str], *, dark: bool = False) -> dict[str, str]:
     tokens["scrollbar_track"] = tokens["background"]
     tokens["scrollbar_thumb"] = tokens["surface"]
     tokens["scrollbar_thumb_hover"] = tokens["secondary"]
+    tokens["skeleton_surface"] = _mix(tokens["surface"], tokens["background"], 0.55)
     return tokens
 
 
@@ -93,6 +94,11 @@ def resolve(name: str) -> str:
     """Return the concrete color for the active appearance mode (for plain tk widgets)."""
     palette = DARK if ctk.get_appearance_mode() == "Dark" else LIGHT
     return palette[name]
+
+
+def mix_color(color_a: str, color_b: str, ratio: float) -> str:
+    """Blend two #RRGGBB colors; ratio 0 keeps color_a, 1 yields color_b. Used for fades."""
+    return _mix(color_a, color_b, ratio)
 
 
 # ---------------------------------------------------------------------------
@@ -140,6 +146,11 @@ SCRUBBER_HEIGHT = 48
 COPY_BUTTON_SIZE = 24
 COPY_BUTTON_INSET = 6
 COPY_HEADER_RESERVE = COPY_BUTTON_SIZE + COPY_BUTTON_INSET + 8
+
+# Skeleton bubbles: faint empty cards shown while the worker processes audio. They stretch
+# to fill their lane (like real bubbles) and keep a one-line height.
+SKELETON_BUBBLE_HEIGHT = 64
+SKELETON_FADE_MS = 225
 
 STATUS_BAR_PROGRESS_HEIGHT = 10
 SCRUBBER_TRACK_HEIGHT = 3

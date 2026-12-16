@@ -15,6 +15,16 @@ def fmt(seconds: float) -> str:
     return f"{minutes:02d}:{secs:02d}"
 
 
+def fmt_duration(seconds: float) -> str:
+    """Format a running duration compactly: M:SS, or H:MM:SS once an hour or more."""
+    total = max(0, int(seconds))
+    hours, rem = divmod(total, 3600)
+    minutes, secs = divmod(rem, 60)
+    if hours:
+        return f"{hours}:{minutes:02d}:{secs:02d}"
+    return f"{minutes}:{secs:02d}"
+
+
 def write_json_atomic(path: Path, payload: object, *, prefix: str, compact: bool = False) -> None:
     """Write JSON to a temp file in the target directory, then replace `path` atomically."""
     path.parent.mkdir(parents=True, exist_ok=True)

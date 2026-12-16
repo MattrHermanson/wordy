@@ -148,6 +148,20 @@ SETTINGS: tuple[Setting, ...] = (
         ),
     ),
     Setting(
+        key="export_format",
+        page="advanced",
+        label="Export format",
+        description="Format used by the export dialog.",
+        kind="choice",
+        default="txt",
+        choices=(
+            Choice("Plain text", "txt"),
+            Choice("Markdown", "md"),
+            Choice("Subtitles", "srt"),
+            Choice("WebVTT", "vtt"),
+        ),
+    ),
+    Setting(
         key="export_include_speakers",
         page="advanced",
         label="Include speaker names",

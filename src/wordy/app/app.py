@@ -10,10 +10,12 @@ import tkinter as tk
 import tkinter.font as tkfont
 import traceback
 from tkinter import filedialog, messagebox
+from typing import ClassVar
 
 import customtkinter as ctk
 
 from wordy.app.animation import Tween, curve_for
+from wordy.app.export_dialog import ExportDialog
 from wordy.app.help_tips import TipManager
 from wordy.app.scrolling import (
     bind_precise_scroll,
@@ -41,6 +43,8 @@ from wordy.app.theme import (
     SCRUBBER_PLAYHEAD_SIZE,
     SCRUBBER_TRACK_HEIGHT,
     SCRUBBER_TRACK_RADIUS,
+    SKELETON_BUBBLE_HEIGHT,
+    SKELETON_FADE_MS,
     SPEAKER_COLOR,
     STATUS_BAR_PROGRESS_HEIGHT,
     TRANSPORT_BUTTON_SIZE,
@@ -49,6 +53,7 @@ from wordy.app.theme import (
     WORDMARK_SIZE,
     font,
     init_fonts,
+    mix_color,
     register_fonts,
     resolve,
     set_text_size,
@@ -56,16 +61,28 @@ from wordy.app.theme import (
 )
 from wordy.audio_io import load_audio
 from wordy.config import SAMPLE_RATE, asset, pick_device
-from wordy.export import ExportManager
 from wordy.playback import PlaybackManager
 from wordy.session import SessionManager
 from wordy.settings import SettingsStore
-from wordy.utils import fmt, load_icon, load_image, load_photo_icon
+from wordy.utils import fmt, fmt_duration, load_icon, load_image, load_photo_icon
 
 # Worker stages in execution order, with each stage's share of overall progress
 # (the weights sum to 1.0).
 STAGE_WEIGHTS = {"decode": 0.05, "transcribe": 0.65, "diarize": 0.30}
 STAGE_INDEX = {stage: index for index, stage in enumerate(STAGE_WEIGHTS)}
+
+# One skeleton bubble appears per this many seconds while the worker runs.
+SKELETON_INTERVAL_S = 6.0
+
+
+def stage_milestone(stage: str) -> int:
+    """Overall percent covered once `stage` finishes (the bar creeps toward this)."""
+    covered = 0.0
+    for name, weight in STAGE_WEIGHTS.items():
+        covered += weight
+        if name == stage:
+            break
+    return round(100 * covered)
 
 
 class App(tk.Tk):
@@ -102,8 +119,11 @@ class App(tk.Tk):
         self._tick_job: str | None = None
         self._stage_status = {stage: "queued" for stage in STAGE_WEIGHTS}
         self._stage_fraction: dict[str, float] = {}  # 0..1 within the active stage
+        self._stage_detail: dict[str, str] = {}  # last detail text reported per stage
+        self._active_stage: str | None = None
         self._last_export_dir: str | None = None
         self._time_start: float | None = None
+        self._skeleton_next: float | None = None  # monotonic time of the next skeleton bubble
         self._settings_window: SettingsWindow | None = None
         self._transcribe_ack: threading.Event | None = None
         self.tips = TipManager(
@@ -186,7 +206,9 @@ class App(tk.Tk):
 
         file_menu = tk.Menu(menubar, tearoff=0)
         file_menu.add_command(label="Open File", accelerator=f"{accel}+O", command=self.on_open)
-        file_menu.add_command(label="Export .txt", accelerator=f"{accel}+E", command=self.on_export)
+        file_menu.add_command(
+            label="Export Transcript…", accelerator=f"{accel}+E", command=self.on_export
+        )
         if sys.platform != "darwin":
             file_menu.add_separator()
             label = "Settings..." if sys.platform == "win32" else "Preferences..."
@@ -207,8 +229,17 @@ class App(tk.Tk):
             return
 
         path = filedialog.askopenfilename(
-            title="Open Audio File",
-            filetypes=[("Audio files", "*.wav *.mp3 *.ogg *.flac")],
+            title="Open Audio or Video File",
+            filetypes=[
+                ("Audio files", "*.wav *.mp3 *.ogg *.flac"),
+                (
+                    "Video files",
+                    (
+                        "*.mp4 *.m4v *.mov *.mkv *.webm *.avi *.wmv *.flv *.mpg *.mpeg *.ts "
+                        "*.m2ts *.3gp"
+                    ),
+                ),
+            ],
         )
         if not path:
             return
@@ -242,6 +273,8 @@ class App(tk.Tk):
 
         self._stage_status = {stage: "queued" for stage in STAGE_WEIGHTS}
         self._stage_fraction = {}
+        self._stage_detail = {}
+        self._active_stage = None
         stages = {"transcribe": "pending", "diarize": "pending"}
         saved_windows: list[dict] = []
         saved_words: list[dict] = []
@@ -257,13 +290,17 @@ class App(tk.Tk):
         self.busy = True
         self._time_start = time.monotonic()
         self.main_screen.status.reset()
+        self.main_screen.status.set_busy(True)
         self.main_screen.status.update_status(
             file=path,
             progress=self._stage_progress(),
             step="decode",
+            milestone=stage_milestone("decode"),
         )
         self._show_main_screen()
 
+        # Skeleton bubbles appear on a steady cadence while the worker runs.
+        self._skeleton_next = time.monotonic() + SKELETON_INTERVAL_S
         self._start_worker(path, stages, saved_windows, saved_words)
         self._schedule_poll()
 
@@ -305,6 +342,7 @@ class App(tk.Tk):
                         on_progress=lambda stage, fraction: event_queue.put(
                             ("progress", stage, fraction)
                         ),
+                        on_detail=lambda stage, text: event_queue.put(("detail", stage, text)),
                         on_checkpoint=lambda windows, metadata: event_queue.put(
                             ("checkpoint", windows, metadata)
                         ),
@@ -329,6 +367,7 @@ class App(tk.Tk):
                         on_progress=lambda stage, fraction: event_queue.put(
                             ("progress", stage, fraction)
                         ),
+                        on_detail=lambda stage, text: event_queue.put(("detail", stage, text)),
                     )
 
                 event_queue.put(("done", audio, result))
@@ -355,14 +394,23 @@ class App(tk.Tk):
                 stage, status = message[1], message[2]
                 if stage in self._stage_status:
                     self._stage_status[stage] = status
+                if status == "active":
+                    self._active_stage = stage
                 self.main_screen.status.update_status(
                     progress=self._stage_progress(),
                     step=stage,
+                    milestone=stage_milestone(stage),
+                    detail=(self._stage_detail.get(stage) or "") if status == "active" else "",
                 )
             elif kind == "progress":
                 stage, fraction = message[1], message[2]
                 self._stage_fraction[stage] = fraction
                 self.main_screen.status.update_status(progress=self._stage_progress())
+            elif kind == "detail":
+                stage, text = message[1], message[2]
+                self._stage_detail[stage] = text
+                if stage == self._active_stage:
+                    self.main_screen.status.update_status(detail=text)
             elif kind == "checkpoint":
                 windows, metadata = message[1], message[2]
                 if self.session is not None:
@@ -423,12 +471,14 @@ class App(tk.Tk):
             self.main_screen.status.set_complete()
             self.main_screen.status.update_status(file=session.source_path)
             self.busy = False
+            self._skeleton_next = None
             self.tips.notify("transcript_ready")
         except Exception:
             self._handle_worker_error(traceback.format_exc())
 
     def _handle_worker_error(self, error_text: str) -> None:
         self.busy = False
+        self._skeleton_next = None
         if self._transcribe_ack is not None:
             self._transcribe_ack.set()
             self._transcribe_ack = None
@@ -499,10 +549,17 @@ class App(tk.Tk):
         scrubber.set_playing(self.playback.is_playing)
 
     def _tick(self) -> None:
-        """Mirror PlaybackManager's real position into the scrubber display."""
+        """Mirror PlaybackManager's real position into the scrubber display, and grow the
+        skeleton transcript while the worker runs."""
         self._tick_job = None
         if self._closing:
             return
+
+        if self.busy and self._skeleton_next is not None:
+            now = time.monotonic()
+            while now >= self._skeleton_next:
+                self.main_screen.chat.append_skeleton_bubble()
+                self._skeleton_next += SKELETON_INTERVAL_S
 
         if self.playback is not None:
             try:
@@ -521,33 +578,22 @@ class App(tk.Tk):
         self.main_screen.chat._commit_active()
 
     def on_export(self) -> None:
+        """Open the export wizard for the current transcript."""
         if not self.session or not self.session.bubbles:
             messagebox.showerror("Export failed", "Nothing to export yet.")
             return
 
         self._commit_all_edits()
-        stem = os.path.splitext(os.path.basename(self.session.source_path))[0]
-        default_name = f"{stem}.txt"
-        export_path = filedialog.asksaveasfilename(
-            title="Export to .txt",
-            initialdir=self._last_export_dir or ".",
-            initialfile=default_name,
-            filetypes=[("Text files", "*.txt"), ("All files", "*.*")],
-        )
-        if not export_path:
-            return
-
-        exporter = ExportManager(
+        ExportDialog(
+            self,
             self.session,
-            export_path,
-            include_speakers=self.settings.get("export_include_speakers"),
-            include_timestamps=self.settings.get("export_include_timestamps"),
+            self.settings,
+            initial_dir=self._last_export_dir or os.path.dirname(self.session.source_path),
+            on_exported=self._remember_export,
         )
-        if exporter.export_to_text():
-            self._last_export_dir = os.path.dirname(export_path) or "."
-            messagebox.showinfo("Exported", f"Wrote {export_path}")
-        else:
-            messagebox.showerror("Export failed", "Could not write the .txt file.")
+
+    def _remember_export(self, export_path: str) -> None:
+        self._last_export_dir = os.path.dirname(export_path) or "."
 
     def _drain_worker_checkpoints(self) -> None:
         """Persist any completed checkpoints still sitting in the worker queue on quit."""
@@ -683,29 +729,39 @@ class MainScreen(ctk.CTkFrame):
 
 
 class StatusBar(ctk.CTkFrame):
-    """Three-column status bar. update() changes only provided fields; ETA is estimated when
-    progress arrives without one."""
-
-    ETA_CALC_THRESHOLD = 2.5
-    ETA_DONE_THRESHOLD = 98
+    """Three-column status bar. update_status() changes only provided fields. While busy, the
+    bar creeps between real progress reports, the step label shows friendly stage names with
+    live detail, and the elapsed column shows how long the current run has taken."""
 
     TOTAL_STAGES = len(STAGE_WEIGHTS)  # decode, transcribe, diarize
 
     # Cell widths in logical px (customtkinter applies DPI scaling itself)
     FILE_COL_WIDTH = 200
-    STEP_COL_WIDTH = 150
+    STEP_COL_WIDTH = 170
     STAGE_COL_WIDTH = 44
     PERCENT_WIDTH = 44
-    ETA_WIDTH = 100
+    ELAPSED_WIDTH = 90
     TEXT_PAD = 6  # slack so truncated text never touches the cell edge
 
     PROGRESS_COLOR = theme("progress")
     ERROR_COLOR = theme("primary")
     TRACK_COLOR = theme("surface")  # (light mode, dark mode)
 
+    STAGE_LABELS: ClassVar[dict[str, str]] = {
+        "decode": "Decoding audio",
+        "transcribe": "Transcribing",
+        "diarize": "Identifying speakers",
+        "complete": "Done",
+    }
+
+    TICK_MS = 100  # animation and elapsed-time refresh cadence while busy
+    # The displayed bar eases toward this fraction of the distance to the stage milestone, so
+    # long silent stretches still feel alive without ever faking a finished stage.
+    CREEP_TIME_CONSTANT = 20.0  # seconds
+    CREEP_SHARE = 0.35
+
     _current_file: str | None
     _current_progress: float
-    _current_eta: int
     _current_step: str
     _current_stage_index: int
     _is_error: bool
@@ -721,12 +777,17 @@ class StatusBar(ctk.CTkFrame):
     def _reset_state(self) -> None:
         self._current_file = None
         self._current_progress = 0
-        self._current_eta = 0
         self._current_step = ""
         self._current_stage_index = 0
+        self._current_detail = ""
+        self._current_milestone = 100.0
+        self._display_progress = 0.0
+        self._elapsed_text: str | None = None
         self._is_error = False
         self._error_message = None
         self._started_at = None
+        self._busy = False
+        self._ticker_job: str | None = None
 
         self.columnconfigure(0, weight=0)
         self.columnconfigure(1, weight=1)
@@ -763,15 +824,15 @@ class StatusBar(ctk.CTkFrame):
             text_color=theme("text"),
         )
         self._percent_label.grid(row=0, column=1, padx=(8, 0))
-        self._eta_label = ctk.CTkLabel(
+        self._elapsed_label = ctk.CTkLabel(
             middle,
             text="",
-            width=self.ETA_WIDTH,
+            width=self.ELAPSED_WIDTH,
             anchor="w",
             font=font("meta"),
             text_color=theme("secondary"),
         )
-        self._eta_label.grid(row=0, column=2, padx=(4, 0))
+        self._elapsed_label.grid(row=0, column=2, padx=(4, 0))
 
         right = ctk.CTkFrame(self, fg_color="transparent")
         right.grid(row=0, column=2, sticky="e", padx=(8, 12), pady=6)
@@ -795,27 +856,30 @@ class StatusBar(ctk.CTkFrame):
         self._stage_label.grid(row=0, column=1, padx=(4, 0))
         self._default_text_color = theme("text")
 
-    def update_status(self, *, file=None, progress=None, eta=None, step=None, error=None):
-        """Batch update; only the provided fields change. If progress is given without eta, the
-        ETA is estimated from the time since the first update() call."""
+    def update_status(
+        self, *, file=None, progress=None, step=None, detail=None, milestone=None, error=None
+    ):
+        """Batch update; only the provided fields change. An empty string clears the detail.
+        The elapsed column is derived while busy, so no explicit duration is accepted."""
         if self._started_at is None:
             self._started_at = time.monotonic()
 
         if file is not None:
             self._current_file = file
 
-        if step is not None:
+        if step is not None and step != self._current_step:
             self._current_step = step
             self._current_stage_index = self._get_stage_index(step)
 
+        if detail is not None:
+            self._current_detail = detail
+
+        if milestone is not None:
+            self._current_milestone = float(milestone)
+
         if progress is not None:
             self._current_progress = max(0, min(100, progress))
-
-        if eta is not None:
-            self._current_eta = int(eta)
-        elif progress is not None:
-            elapsed = time.monotonic() - self._started_at
-            self._current_eta = self._calculate_eta(self._current_progress, elapsed)
+            self._display_progress = max(self._display_progress, self._current_progress)
 
         if error is not None:
             self._is_error = True
@@ -823,17 +887,77 @@ class StatusBar(ctk.CTkFrame):
 
         self._refresh()
 
+    def set_busy(self, busy: bool) -> None:
+        """Run the animation/elapsed ticker while worker stages are in progress."""
+        was_busy = self._busy
+        self._busy = busy
+        if busy and not was_busy:
+            self._schedule_ticker()
+        elif not busy and was_busy:
+            self._cancel_ticker()
+            self._display_progress = self._current_progress
+            self._update_progress_display()
+            self._update_elapsed_display()
+
+    def _schedule_ticker(self) -> None:
+        if self._ticker_job is None:
+            self._ticker_job = self.after(self.TICK_MS, self._on_ticker)
+
+    def _cancel_ticker(self) -> None:
+        job, self._ticker_job = self._ticker_job, None
+        if job is not None:
+            try:
+                self.after_cancel(job)
+            except tk.TclError:
+                pass
+
+    def _on_ticker(self) -> None:
+        self._ticker_job = None
+        if not self._busy:
+            return
+        try:
+            if not self.winfo_exists():
+                return
+            self._update_display_progress()
+            self._update_elapsed_display()
+        except tk.TclError:
+            return
+        self._schedule_ticker()
+
+    def _update_display_progress(self) -> None:
+        """Ease the displayed bar toward the stage milestone. The real progress is a floor and
+        the milestone a ceiling, so the bar never fakes finishing a stage early."""
+        actual = self._current_progress
+        if actual >= 100:
+            display = actual
+        else:
+            milestone = max(self._current_milestone, actual)
+            cap = actual + self.CREEP_SHARE * (milestone - actual)
+            dt = self.TICK_MS / 1000.0
+            eased = self._display_progress + (cap - self._display_progress) * (
+                dt / self.CREEP_TIME_CONSTANT
+            )
+            display = min(cap, max(actual, eased))
+        # Always advance the state; only skip the redraw when the move is subpixel.
+        if abs(display - self._display_progress) >= 0.01:
+            self._bar.set(display / 100)
+        self._display_progress = display
+
     def set_error(self, message: str) -> None:
+        self.set_busy(False)
         self.update_status(error=message)
 
     def set_complete(self) -> None:
         self._current_step = "complete"
+        self._current_detail = ""
         self._current_progress = 100
-        self._current_eta = 0
+        self._display_progress = 100
         self._current_stage_index = self.TOTAL_STAGES - 1
+        self.set_busy(False)
         self._refresh()
 
     def reset(self) -> None:
+        self._cancel_ticker()
         self._reset_state()
         self._refresh()
 
@@ -841,18 +965,6 @@ class StatusBar(ctk.CTkFrame):
         """Map a step name to 0/1/2, accepting "decode"/"decoding" forms; unknown names keep the
         current index."""
         return STAGE_INDEX.get(step.lower(), self._current_stage_index)
-
-    def _calculate_eta(self, progress: float, time_elapsed: float) -> int:
-        if progress < self.ETA_CALC_THRESHOLD or progress >= self.ETA_DONE_THRESHOLD:
-            return 0
-        return round(time_elapsed * (100 - progress) / progress)
-
-    def _format_eta_display(self, eta: int) -> str:
-        if eta == 0 and self._current_progress < self.ETA_CALC_THRESHOLD:
-            return "calculating..."
-        if eta == 0 and self._current_progress >= self.ETA_DONE_THRESHOLD:
-            return "done"
-        return fmt(eta)
 
     def _truncate_path(self, path: str) -> str:
         """Fit path into the file cell by cutting the middle; the extension survives."""
@@ -883,22 +995,31 @@ class StatusBar(ctk.CTkFrame):
         self._update_file_display()
         self._update_progress_display()
         self._update_progress_bar_color()
-        self._update_eta_display()
+        self._update_elapsed_display()
         self._update_step_display()
 
     def _update_file_display(self) -> None:
         self._file_label.configure(text=self._truncate_path(self._current_file or ""))
 
     def _update_progress_display(self) -> None:
-        self._bar.set(self._current_progress / 100)
+        self._bar.set(self._display_progress / 100)
         self._percent_label.configure(text=f"{int(self._current_progress)}%")
 
     def _update_progress_bar_color(self) -> None:
         color = self.ERROR_COLOR if self._is_error else self.PROGRESS_COLOR
         self._bar.configure(progress_color=color)
 
-    def _update_eta_display(self) -> None:
-        self._eta_label.configure(text=self._format_eta_display(self._current_eta))
+    def _update_elapsed_display(self) -> None:
+        if self._is_error:
+            text = ""
+        elif self._busy:
+            elapsed = time.monotonic() - (self._started_at or time.monotonic())
+            text = f"{fmt_duration(elapsed)} elapsed"
+        else:
+            text = ""
+        if text != self._elapsed_text:
+            self._elapsed_text = text
+            self._elapsed_label.configure(text=text)
 
     def _update_step_display(self) -> None:
         if self._is_error:
@@ -907,7 +1028,10 @@ class StatusBar(ctk.CTkFrame):
             )
             color = self.ERROR_COLOR
         else:
-            text = self._current_step
+            label = self.STAGE_LABELS.get(self._current_step, self._current_step)
+            if self._busy and self._current_detail:
+                label = f"{label} · {self._current_detail}" if label else self._current_detail
+            text = self._truncate_end(label, self.STEP_COL_WIDTH - self.TEXT_PAD)
             color = self._default_text_color
         self._step_label.configure(text=text, text_color=color)
 
@@ -1610,6 +1734,8 @@ class ChatView(ctk.CTkFrame):
         self._bubble_data: list[dict] = []
         self._bubbles: list[Bubble] = []  # Bubble widgets, top to bottom
         self._bubble_for: dict[int, Bubble] = {}  # transcript bubble index -> widget showing it
+        self._skeletons: list[ctk.CTkFrame] = []  # faint empty cards while the worker runs
+        self._follow_skeletons = True  # autoscroll while bubbles grow, unless the user scrolls up
         self._edit_mode_index: int | None = None  # transcript bubble being edited
         self._speaker_edit_widget: Bubble | None = None  # bubble whose speaker is being renamed
         self._wheel_accum = 0.0
@@ -1692,6 +1818,7 @@ class ChatView(ctk.CTkFrame):
         are on the right."""
         self._cancel_scroll_animation()
         self._commit_active()
+        self.clear_skeletons()
         self._bubble_data = bubbles
         self._speakers = speakers
 
@@ -1736,12 +1863,134 @@ class ChatView(ctk.CTkFrame):
     def clear_bubbles(self) -> None:
         self._cancel_scroll_animation()
         self._commit_active()
+        self.clear_skeletons()
+        self._follow_skeletons = True
         for w in self._bubbles:
             w.destroy()
         self._bubbles = []
         self._bubble_for = {}
         self._bubble_data = []
         self._canvas.yview_moveto(0)
+
+    def append_skeleton_bubble(self) -> None:
+        """Add one faint empty bubble while the worker processes audio. Ephemeral: never bound
+        to the session, cleared when the real transcript is attached. Fills the lane like a
+        real bubble, at one line of height. When the column reaches the bottom of the visible
+        chat, it fades out and the cycle starts over with a single bubble."""
+        if self._skeleton_column_full():
+            self._recycle_skeletons()
+            return
+        left = len(self._skeletons) % 2 == 0
+        card = ctk.CTkFrame(
+            self._chat,
+            corner_radius=RADIUS_CARD,
+            fg_color=resolve("skeleton_surface"),
+            height=SKELETON_BUBBLE_HEIGHT,
+        )
+        card.grid(
+            row=len(self._skeletons),
+            column=0 if left else 1,
+            sticky="ew",
+            padx=(12, 6) if left else (6, 12),
+            pady=4,
+        )
+        self._skeletons.append(card)
+        self._fade_in(card)
+        if self._follow_skeletons:
+            self._scroll_to_bottom()
+
+    def _skeleton_column_full(self) -> bool:
+        """True when one more bubble would pass the bottom of the visible chat."""
+        if not self._skeletons:
+            return False
+        self.update_idletasks()
+        bbox = self._canvas.bbox("all")
+        height = (bbox[3] - bbox[1]) if bbox else 0
+        return height + SKELETON_BUBBLE_HEIGHT + 8 > self._canvas.winfo_height()
+
+    def _recycle_skeletons(self) -> None:
+        """Fade the finished column out, then begin a fresh cycle with a single bubble."""
+        cards = self._skeletons
+        start_color = resolve("skeleton_surface")
+        end_color = resolve("background")
+
+        def on_frame(progress: float) -> None:
+            color = mix_color(start_color, end_color, progress)
+            for card in cards:
+                try:
+                    card.configure(fg_color=color)
+                except tk.TclError:
+                    pass  # the column was cleared mid-fade
+
+        def on_done() -> None:
+            if self._skeletons is not cards:
+                return  # the transcript attached (or the chat was cleared) while fading
+            for card in cards:
+                card.destroy()
+            self._skeletons = []
+            self._canvas.yview_moveto(0)
+            self.append_skeleton_bubble()  # first bubble of the new cycle
+
+        fade = Tween(
+            self,
+            curve=curve_for(self.settings.get("transition_curve")),
+            on_frame=on_frame,
+            on_done=on_done,
+            duration_ms=SKELETON_FADE_MS,
+        )
+        fade.start()
+
+    def _update_follow_state(self) -> None:
+        """Keep autoscrolling only while the view sits at (or is chasing) the bottom."""
+        self._follow_skeletons = self._canvas.yview()[1] >= 0.99
+
+    def clear_skeletons(self) -> None:
+        for card in self._skeletons:
+            card.destroy()
+        self._skeletons = []
+
+    def _fade_in(self, card: ctk.CTkFrame) -> None:
+        """Ease the card's color up from the background so it appears gently."""
+        start_color = resolve("background")
+        end_color = resolve("skeleton_surface")
+
+        def on_frame(progress: float) -> None:
+            try:
+                card.configure(fg_color=mix_color(start_color, end_color, progress))
+            except tk.TclError:
+                pass  # the card was cleared mid-fade
+
+        fade = Tween(
+            self,
+            curve=curve_for(self.settings.get("transition_curve")),
+            on_frame=on_frame,
+            duration_ms=SKELETON_FADE_MS,
+        )
+        fade.start()
+
+    def _scroll_to_bottom(self) -> None:
+        """Ease the chat to its end when a skeleton bubble arrives."""
+        self.update_idletasks()
+        bbox = self._canvas.bbox("all")
+        if not bbox:
+            return
+        height = bbox[3] - bbox[1]
+        viewport = self._canvas.winfo_height()
+        if height <= viewport:
+            return
+        self._cancel_scroll_animation()
+        self._scroll_target = float(height - viewport)
+        self._scroll_from = self._canvas.yview()[0] * height
+        if abs(self._scroll_target - self._scroll_from) < 0.5:
+            self._apply_scroll_offset(self._scroll_target)
+            return
+        self._scroll_tween = Tween(
+            self,
+            curve=curve_for(self.settings.get("transition_curve")),
+            on_frame=self._scroll_frame,
+            on_done=self._finish_scroll,
+        )
+        self._scroll_tween.start()
 
     def _cancel_scroll_animation(self) -> None:
         tween = self._scroll_tween
@@ -2032,6 +2281,7 @@ class ChatView(ctk.CTkFrame):
         if units:
             self._cancel_scroll_animation()
             self._canvas.yview_scroll(units * self.SCROLL_STEP, "units")
+            self._update_follow_state()
 
     def _bind_touchpad(self) -> None:
         """Tk 9 sends trackpad scrolling as <TouchpadScroll>, not <MouseWheel>."""
@@ -2044,6 +2294,7 @@ class ChatView(ctk.CTkFrame):
         if dy:
             self._cancel_scroll_animation()
             scroll_canvas_by_pixels(self._canvas, dy)
+            self._update_follow_state()
 
 
 class Scrubber(ctk.CTkFrame):

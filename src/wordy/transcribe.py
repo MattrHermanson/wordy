@@ -110,6 +110,7 @@ def transcribe_words(
     saved_windows: list[dict] | None = None,
     on_stage_status=None,
     on_progress=None,
+    on_detail=None,
     on_checkpoint=None,
     batch_size: int = 8,
 ) -> tuple[list[dict], dict]:
@@ -124,6 +125,10 @@ def transcribe_words(
         if on_progress:
             on_progress("transcribe", min(max(fraction, 0.0), 1.0))
 
+    def report_detail(text):
+        if on_detail:
+            on_detail("transcribe", text)
+
     duration = len(sample) / SAMPLE_RATE
     total = _count_chunks(len(sample), CHUNK_S * SAMPLE_RATE, STRIDE_S * SAMPLE_RATE)
     saved = list(saved_windows or [])
@@ -133,6 +138,7 @@ def transcribe_words(
 
     stage("transcribe", "active")
     report_progress(resume_index / total if total else 0.0)
+    report_detail(f"{resume_index}/{total} chunks")
 
     processor = WhisperProcessor.from_pretrained(MODEL_DIR, local_files_only=True)
     model = WhisperForConditionalGeneration.from_pretrained(MODEL_DIR, local_files_only=True)
@@ -180,6 +186,7 @@ def transcribe_words(
                 new_count += len(new_windows)
                 if on_checkpoint and new_windows:
                     on_checkpoint(new_windows, meta)
+                report_detail(f"{min(resume_index + new_count, total)}/{total} chunks")
                 report_progress((resume_index + new_count) / total)
                 batch = []
         if batch:
@@ -188,8 +195,11 @@ def transcribe_words(
             new_count += len(new_windows)
             if on_checkpoint and new_windows:
                 on_checkpoint(new_windows, meta)
+            report_detail(f"{min(resume_index + new_count, total)}/{total} chunks")
             report_progress((resume_index + new_count) / total)
 
+    # Decoding all windows into words can take a while with no fraction movement.
+    report_detail("building transcript")
     chunks = _decode_windows(asr, all_windows)
     words = _normalize_words(chunks, duration)
     report_progress(1.0)
@@ -214,6 +224,7 @@ def diarize_words(
     duration: float,
     on_stage_status=None,
     on_progress=None,
+    on_detail=None,
 ) -> dict:
     """Run pyannote speaker diarization on an existing transcript."""
 
@@ -225,8 +236,13 @@ def diarize_words(
         if on_progress:
             on_progress("diarize", min(max(fraction, 0.0), 1.0))
 
+    def report_detail(text):
+        if on_detail:
+            on_detail("diarize", text)
+
     stage("diarize", "active")
-    turns = diarize(sample, device, progress)
+    report_detail("detecting speech")
+    turns = diarize(sample, device, progress, on_detail=report_detail)
     words = label_words(transcript_words, turns, duration)
     bubbles = group_by_speaker(words)
     _free_memory(device)
@@ -234,7 +250,7 @@ def diarize_words(
     return {"bubbles": bubbles, "speakers": default_speaker_names(bubbles), "duration": duration}
 
 
-def diarize(sample, device, on_progress=None):
+def diarize(sample, device, on_progress=None, on_detail=None):
     diarizer = Pipeline.from_pretrained(str(DIARIZATION_DIR))
     diarizer.to(device)
     waveform = torch.from_numpy(sample).unsqueeze(0)
@@ -242,12 +258,29 @@ def diarize(sample, device, on_progress=None):
     # Rough share of the overall diarization time; tune to taste.
     weights = {"segmentation": (0.0, 0.4), "embeddings": (0.4, 0.95)}
 
+    def report_detail(text):
+        # on_detail here is already stage-scoped by diarize_words; it takes just the text.
+        if on_detail:
+            on_detail(text)
+
     def hook(step_name, step_artifact, file=None, total=None, completed=None):
-        if on_progress is None or step_name not in weights:
+        if on_progress is not None and step_name in weights:
+            lo, hi = weights[step_name]
+            frac = 1.0 if not total else completed / total
+            on_progress(lo + (hi - lo) * frac)
+        if on_detail is None:
             return
-        lo, hi = weights[step_name]
-        frac = 1.0 if not total else completed / total
-        on_progress(lo + (hi - lo) * frac)
+        if step_name == "segmentation":
+            report_detail("detecting speech")
+        elif step_name == "embeddings":
+            frac = 1.0 if not total else completed / total
+            if frac >= 1.0:
+                # The remaining diarization time is clustering, which reports nothing.
+                report_detail("grouping turns")
+            elif total:
+                report_detail(f"matching voices {completed}/{total}")
+            else:
+                report_detail("matching voices")
 
     output = diarizer({"waveform": waveform, "sample_rate": SAMPLE_RATE}, hook=hook)
     annotation = output.exclusive_speaker_diarization
