@@ -75,13 +75,28 @@
 ## Install
 
 > [!IMPORTANT]
-> Installation instructions are coming soon and will be added before the alpha is distributed. In the meantime, you can [run Wordy from source](#run-from-source).
+> macOS installation instructions are below. Windows and Linux instructions are coming soon. In the meantime, you can [run Wordy from source](#run-from-source).
 
 <details>
 <summary><b>🍎 macOS</b></summary>
 <br>
 
-_TODO: Add macOS installation instructions._
+Wordy for macOS is not signed or notarized by Apple, so macOS may block it the first time you open it.
+
+### Option 1: Via System Settings (Easiest for Non-Technical Users)
+
+> [!NOTE]
+> Starting in macOS Sequoia, Apple removed the old right-click → Open bypass, so users must approve the app in System Settings.
+
+1. Try to open the app normally by double-clicking it.
+2. When the security popup appears, click **Done** (or **OK** on older versions), not **Move to Trash**.
+3. Open **System Settings** from the Apple menu in the top-left corner.
+4. Click **Privacy & Security** in the left sidebar.
+5. Scroll down to the **Security** section—you will see a message saying the app was blocked. The wording varies by macOS version: on Sequoia and later it says “Wordy” was blocked to protect your Mac, while older versions say it is not from an identified developer.
+6. Click **Open Anyway**, enter your Mac password (or use Touch ID) when prompted, and confirm **Open** on the final prompt. If the app does not open right away, double-click it again and click **Open Anyway** in the dialog that appears.
+
+> [!NOTE]
+> The **Open Anyway** button is only available for about an hour after you try to open the app. If it is not there, double-click Wordy again and return to step 3.
 
 </details>
 
