@@ -2,7 +2,9 @@
   <img src="src/wordy/app/assets/github-banner.png" width="100%" alt="Wordy — User-friendly transcription on any laptop">
 </p>
 
+<p align="center">
 Wordy turns recordings into clean, editable transcripts without sending your audio to the cloud. It runs fully offline on your own machine, splits conversations by speaker, and keeps the editing tools close to the words so you can move from audio to draft quickly.
+</p>
 
 > [!NOTE]
 > Wordy was not designed to be the best, error-free transcriber. It was made to be light and simple. Expect transcription mistakes, but fixing errors should be quick and easy.
