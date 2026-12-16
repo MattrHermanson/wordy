@@ -9,9 +9,10 @@
 # 6. UI freeze when combining large amount of bubbles (e.i. 2 -> 1 speaker)
 # 7. No undo for combining speakers
 # 8. No undo for text edit
-# 9. Scrubber position and chat bubbles should be tied together unless overridden
-# 10. Copy to clipboard button in bubble
-# 11. Settings menu not trackpad scrollable
+# 9. app = BUNDLE(
+#    info_plist={
+#        'NSHighResolutionCapable': True,
+#    },
 
 import os
 import queue
@@ -34,7 +35,6 @@ from wordy.app.theme import (
     COPY_BUTTON_INSET,
     COPY_BUTTON_SIZE,
     COPY_HEADER_RESERVE,
-    HAIRLINE_WIDTH,
     ICON_ASSETS,
     ICON_SIZES,
     RADIUS_CARD,
@@ -623,44 +623,30 @@ class NoFileScreen(ctk.CTkFrame):
         )
         self.wordmark.pack(pady=(0, 10))
 
-        self.tagline = ctk.CTkLabel(
-            content,
-            text="Spoken word, set in ink—privately on your desk.",
-            font=font("body"),
-            text_color=theme("secondary"),
-        )
-        self.tagline.pack(pady=(0, 22))
+        button_label = "Open file"
+        button_font = font("ui_strong")
 
         self.landing_button = ctk.CTkButton(
             content,
-            text="Open file",
+            text=button_label,
             command=open_callback,
-            image=load_icon(ICON_ASSETS["open_file"], ICON_SIZES["inline"], theme("background")),
             compound="left",
-            font=font("ui_strong"),
-            width=176,
-            height=48,
+            font=button_font,
+            width=0,
+            height=0,
             corner_radius=RADIUS_CONTROL,
             fg_color=theme("primary"),
             hover_color=theme("secondary"),
             text_color=theme("background"),
         )
-        self.landing_button.pack()
+        self.landing_button.pack(ipadx=14, ipady=8)
 
-        privacy = ctk.CTkFrame(content, fg_color="transparent")
-        privacy.pack(pady=(18, 0))
         ctk.CTkLabel(
-            privacy,
-            text="",
-            image=load_icon(ICON_ASSETS["offline_seal"], ICON_SIZES["inline"], theme("secondary")),
-            fg_color="transparent",
-        ).pack(side="left", padx=(0, 6))
-        ctk.CTkLabel(
-            privacy,
-            text="Runs on your laptop. Nothing leaves your desk.",
+            content,
+            text="User-friendly transcription locally.",
             font=font("body"),
             text_color=theme("secondary"),
-        ).pack(side="left")
+        ).pack(pady=(18, 0))
 
 
 class MainScreen(ctk.CTkFrame):
@@ -683,24 +669,10 @@ class MainScreen(ctk.CTkFrame):
         )
 
         self.columnconfigure(0, weight=1)
-        self.rowconfigure(2, weight=1)
+        self.rowconfigure(1, weight=1)
         self.status.grid(row=0, column=0, sticky="ew")
-        self._status_rule = ctk.CTkFrame(
-            self,
-            height=HAIRLINE_WIDTH,
-            corner_radius=0,
-            fg_color=theme("rule_on_surface"),
-        )
-        self._status_rule.grid(row=1, column=0, sticky="ew")
-        self.chat.grid(row=2, column=0, sticky="nsew")
-        self._scrubber_rule = ctk.CTkFrame(
-            self,
-            height=HAIRLINE_WIDTH,
-            corner_radius=0,
-            fg_color=theme("rule"),
-        )
-        self._scrubber_rule.grid(row=3, column=0, sticky="ew")
-        self.scrubber.grid(row=4, column=0, sticky="ew")
+        self.chat.grid(row=1, column=0, sticky="nsew")
+        self.scrubber.grid(row=2, column=0, sticky="ew")
 
 
 class StatusBar(ctk.CTkFrame):
@@ -722,7 +694,7 @@ class StatusBar(ctk.CTkFrame):
 
     PROGRESS_COLOR = theme("progress")
     ERROR_COLOR = theme("primary")
-    TRACK_COLOR = theme("background")  # (light mode, dark mode)
+    TRACK_COLOR = theme("surface")  # (light mode, dark mode)
 
     _STAGE_INDEX = {stage: index for index, stage in enumerate(("decode", "transcribe", "diarize"))}
 
@@ -736,7 +708,7 @@ class StatusBar(ctk.CTkFrame):
     _started_at: float | None
 
     def __init__(self, parent):
-        super().__init__(parent, corner_radius=0, fg_color=theme("surface"))
+        super().__init__(parent, corner_radius=0, fg_color=theme("background"))
         self._reset_state()
         self._create_widgets()
         self._refresh()

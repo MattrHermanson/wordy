@@ -7,7 +7,6 @@ from tkinter import messagebox
 import customtkinter as ctk
 
 from wordy.app.theme import (
-    HAIRLINE_WIDTH,
     ICON_ASSETS,
     ICON_SIZES,
     RADIUS_CONTROL,
@@ -45,6 +44,7 @@ class SettingsWindow(ctk.CTkToplevel):
 
         self._build_sidebar()
         self._build_content()
+        self._bind_touchpad()
 
         self.bind("<Escape>", lambda _event: self.close())
         self.protocol("WM_DELETE_WINDOW", self.close)
@@ -102,6 +102,50 @@ class SettingsWindow(ctk.CTkToplevel):
         self._body.grid(row=0, column=1, sticky="nsew")
         self._body.columnconfigure(0, weight=1)
 
+    def _bind_touchpad(self) -> None:
+        """Tk 9 sends trackpad scrolling as <TouchpadScroll>, not <MouseWheel>."""
+        self._touchpad_command = self.register(self._on_touchpad)
+        try:
+            self.tk.call(
+                "bind",
+                str(self),
+                "<TouchpadScroll>",
+                f"+{self._touchpad_command} %X %Y %D",
+            )
+        except tk.TclError:
+            pass  # Tk 8.6 doesn't know this event; CTkScrollableFrame handles MouseWheel
+
+    def _pointer_over_scroll_area(self, x_root: int, y_root: int) -> bool:
+        try:
+            widget = self.winfo_containing(x_root, y_root)
+        except KeyError, tk.TclError:
+            return False
+        area = self._body._parent_frame
+        while widget is not None:
+            if widget is area:
+                return True
+            widget = getattr(widget, "master", None)
+        return False
+
+    def _on_touchpad(self, x_root, y_root, packed) -> None:
+        if not self._pointer_over_scroll_area(int(x_root), int(y_root)):
+            return
+        _dx, dy = (
+            int(float(value))
+            for value in self.tk.splitlist(self.tk.call("tk::PreciseScrollDeltas", packed))
+        )
+        self._scroll_by_pixels(dy)
+
+    def _scroll_by_pixels(self, dy: int) -> None:
+        canvas = self._body._parent_canvas
+        bbox = canvas.bbox("all")
+        if not dy or not bbox:
+            return
+        total = bbox[3] - bbox[1]
+        if total <= canvas.winfo_height():
+            return
+        canvas.yview_moveto(canvas.yview()[0] - dy / total)
+
     def _show_page(self, page_id: str) -> None:
         page = next((page for page in PAGES if page.id == page_id), None)
         if page is None:
@@ -142,17 +186,8 @@ class SettingsWindow(ctk.CTkToplevel):
                 anchor="w",
             )
             empty.grid(row=1, column=0, columnspan=2, sticky="ew", padx=24, pady=8)
-        for index, setting in enumerate(page_settings):
-            row = 1 + index * 2
+        for row, setting in enumerate(page_settings, start=1):
             self._build_setting_row(content, row, setting)
-            if index < len(page_settings) - 1:
-                rule = ctk.CTkFrame(
-                    content,
-                    height=HAIRLINE_WIDTH,
-                    corner_radius=0,
-                    fg_color=theme("rule"),
-                )
-                rule.grid(row=row + 1, column=0, columnspan=2, sticky="ew", padx=24)
 
     def _build_setting_row(self, parent, row: int, setting: Setting) -> None:
         labels = ctk.CTkFrame(parent, fg_color="transparent")
@@ -248,4 +283,11 @@ class SettingsWindow(ctk.CTkToplevel):
         self._on_close = None
         if callback is not None:
             callback()
+        command = getattr(self, "_touchpad_command", None)
+        if command is not None:
+            try:
+                self.deletecommand(command)
+            except tk.TclError:
+                pass
+            self._touchpad_command = None
         self.destroy()

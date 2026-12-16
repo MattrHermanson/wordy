@@ -51,7 +51,6 @@ def _tokens(palette: dict[str, str]) -> dict[str, str]:
     tokens = dict(palette)
     tokens["text_hover"] = _mix(tokens["text"], tokens["background"], 0.4)
     tokens["surface_hover"] = _mix(tokens["surface"], tokens["text"], 0.08)
-    tokens["rule"] = _mix(tokens["text"], tokens["background"], 0.14)
     tokens["rule_on_surface"] = _mix(tokens["text"], tokens["surface"], 0.14)
     tokens["selection_bg"] = tokens["primary"]
     tokens["selection_fg"] = tokens["background"]
@@ -169,9 +168,7 @@ def _register_font_file(path: Path) -> bool:
     """Register one font file for the current process only."""
     try:
         if sys.platform == "darwin":
-            cf = ctypes.CDLL(
-                "/System/Library/Frameworks/CoreFoundation.framework/CoreFoundation"
-            )
+            cf = ctypes.CDLL("/System/Library/Frameworks/CoreFoundation.framework/CoreFoundation")
             ct = ctypes.CDLL("/System/Library/Frameworks/CoreText.framework/CoreText")
             cf.CFURLCreateFromFileSystemRepresentation.argtypes = [
                 ctypes.c_void_p,
@@ -214,7 +211,7 @@ def _register_font_file(path: Path) -> bool:
         fc.FcConfigAppFontAddFile.argtypes = [ctypes.c_void_p, ctypes.c_char_p]
         fc.FcConfigAppFontAddFile.restype = ctypes.c_int
         return bool(fc.FcConfigAppFontAddFile(fc.FcConfigGetCurrent(), os.fsencode(path)))
-    except (OSError, AttributeError):
+    except OSError, AttributeError:
         return False
 
 
