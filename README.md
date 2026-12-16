@@ -4,13 +4,15 @@
 
 Wordy turns recordings into clean, editable transcripts without sending your audio to the cloud. It runs fully offline on your own machine, splits conversations by speaker, and keeps the editing tools close to the words so you can move from audio to draft quickly.
 
+> [!NOTE]
+> Wordy was not designed to be the best, error-free transcriber. It was made to be light and simple. Expect transcription mistakes, but fixing errors should be quick and easy.
+
 ## Why Wordy
 
 - **Private by design** — transcription and speaker diarization run locally. Your audio never leaves your computer.
-- **Works without a connection** — Whisper and PyAnnote models are bundled with the app, so there is nothing to download at runtime.
+- **Works without a connection** — Everything runs one your device so you can keep working without a connection.
 - **Built for interviews and conversations** — speaker labels, word-level timestamps, and readable transcript bubbles make long recordings easier to navigate.
 - **Editing without friction** — fix words and speaker names in place, jump around the audio, and export a plain-text transcript when you are done.
-- **Fits your screen and your preferences** — light and dark appearances, adjustable text sizes, and first-run tips for the main controls.
 
 ## Features
 
@@ -21,24 +23,18 @@ Wordy turns recordings into clean, editable transcripts without sending your aud
       Local speech-to-text powered by Whisper with word-level timestamps and PyAnnote speaker diarization.
     </td>
     <td width="50%">
-      <h3>💬 Editable Bubbles</h3>
-      Click into any transcript segment to fix text, rename speakers, or adjust timestamps.
+      <h3>💬 Easy Editing</h3>
+      Click into any transcript segment to fix text or rename speakers.
     </td>
   </tr>
   <tr>
     <td width="50%">
       <h3>⏯️ Synced Playback</h3>
-      Navigate audio effortlessly with a timeline scrubber tied to the transcript and selectable output devices.
+      Navigate audio effortlessly with a timeline scrubber tied to the transcript for easy transcription correction.
     </td>
     <td width="50%">
       <h3>💾 Auto-Save & Export</h3>
-      Automatic session persistence lets you resume anytime, with clean <code>.txt</code> export options when finished.
-    </td>
-  </tr>
-  <tr>
-    <td colspan="2">
-      <h3>🎨 Warm, Low-Distraction Interface</h3>
-      Built with accessible type sizes and a calm color palette to reduce eye strain during long editing sessions.
+      Autosave lets you resume anytime, with clean <code>.txt</code> export options when finished.
     </td>
   </tr>
 </table>
@@ -87,4 +83,4 @@ uv sync --locked
 uv run pyinstaller --clean --noconfirm Wordy.spec
 ```
 
-Builds are created in `dist/`: `Wordy.app` on macOS, and `dist/Wordy/` on Windows and Linux. CI workflows in `.github/workflows/build.yml` produce platform artifacts on version tags and manual dispatch.
+Builds are created in `dist/`: `Wordy.app` on macOS, and `dist/Wordy/` on Windows and Linux.
