@@ -21,6 +21,8 @@
   and keeps the editing tools close to the words so you can move from audio to draft quickly.
 </p>
 
+[Download Wordy v0.0.1-alpha (macOS)](https://github.com/MattrHermanson/wordy/releases/tag/v0.0.1-alpha)
+
 <p>
   <a href="#why-wordy"><b>Why Wordy</b></a> ·
   <a href="#features"><b>Features</b></a> ·
@@ -83,14 +85,16 @@
 
 Wordy for macOS is not signed or notarized by Apple, so macOS may block it the first time you open it.
 
-### Option 1: Via System Settings (Easiest for Non-Technical Users)
+### How-to
 
-1. Try to open the app normally by double-clicking it.
-2. When the security popup appears, click **Done** (or **OK** on older versions), not **Move to Trash**.
-3. Open **System Settings** from the Apple menu in the top-left corner.
-4. Click **Privacy & Security** in the left sidebar.
-5. Scroll down to the **Security** section—you will see a message saying the app was blocked. The wording varies by macOS version: on Sequoia and later it says “Wordy” was blocked to protect your Mac, while older versions say it is not from an identified developer.
-6. Click **Open Anyway**, enter your Mac password (or use Touch ID) when prompted, and confirm **Open** on the final prompt. If the app does not open right away, double-click it again and click **Open Anyway** in the dialog that appears.
+1. Download the .dmg [here](https://github.com/MattrHermanson/wordy/releases/tag/v0.0.1-alpha)
+2. Drag Wordy to your apps folder
+3. Try to open the app normally by double-clicking it.
+4. When the security popup appears, click **Done** (or **OK** on older versions), not **Move to Trash**.
+5. Open **System Settings** from the Apple menu in the top-left corner.
+6. Click **Privacy & Security** in the left sidebar.
+7. Scroll down to the **Security** section—you will see a message saying the app was blocked. The wording varies by macOS version: on Sequoia and later it says “Wordy” was blocked to protect your Mac, while older versions say it is not from an identified developer.
+8. Click **Open Anyway**, enter your Mac password (or use Touch ID) when prompted, and confirm **Open** on the final prompt. If the app does not open right away, double-click it again and click **Open Anyway** in the dialog that appears.
 
 > [!NOTE]
 > The **Open Anyway** button is only available for about an hour after you try to open the app. If it is not there, double-click Wordy again and return to step 3.
@@ -162,7 +166,3 @@ The DMG is named after the app and its bundle version (for example, `dist/Wordy 
 If npm blocks native install scripts, install with `npm install --global --allow-scripts=fs-xattr,macos-alias create-dmg`.
 
 ---
-
-<p align="center">
-  <a href="#top">⬆ Back to top</a>
-</p>
