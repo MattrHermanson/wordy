@@ -59,6 +59,7 @@ TIPS: tuple[TipSpec, ...] = (
         title="Open an interview",
         body="Choose an audio file to transcribe. Wordy saves your edits per file.",
         side="below",
+        dy=28,
         order=0,
         complete_on=("file_opened",),
     ),

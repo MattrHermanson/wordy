@@ -42,15 +42,20 @@ from wordy.app.theme import (
     SCRUBBER_HEIGHT,
     SCRUBBER_PLAYHEAD_RADIUS,
     SCRUBBER_PLAYHEAD_SIZE,
+    SCROLLBAR_BORDER_SPACING,
+    SCROLLBAR_RADIUS,
+    SCROLLBAR_WIDTH,
     SCRUBBER_TRACK_HEIGHT,
     SCRUBBER_TRACK_RADIUS,
     SPEAKER_COLOR,
     STATUS_BAR_PROGRESS_HEIGHT,
     TRANSPORT_BUTTON_SIZE,
     WORDMARK_ASSET,
+    WORDMARK_DARK_RECOLOR,
     WORDMARK_SIZE,
     font,
     init_fonts,
+    register_fonts,
     resolve,
     set_text_size,
     theme,
@@ -79,6 +84,7 @@ class App(tk.Tk):
         reset_tips: bool = False,
         force_tour: bool = False,
     ) -> None:
+        register_fonts()
         super().__init__()
         # Keep a reference: Tk does not own the PhotoImage and it would disappear if collected.
         self._app_icon = tk.PhotoImage(file=str(asset(APP_ICON_ASSET)))
@@ -618,10 +624,19 @@ class NoFileScreen(ctk.CTkFrame):
         self.wordmark = ctk.CTkLabel(
             content,
             text="",
-            image=load_image(WORDMARK_ASSET, WORDMARK_SIZE),
+            image=load_image(
+                WORDMARK_ASSET, WORDMARK_SIZE, dark_recolor=WORDMARK_DARK_RECOLOR
+            ),
             fg_color="transparent",
         )
-        self.wordmark.pack(pady=(0, 10))
+        self.wordmark.pack(pady=(0, 4))
+
+        ctk.CTkLabel(
+            content,
+            text="User-friendly transcription locally.",
+            font=font("tagline"),
+            text_color=theme("secondary"),
+        ).pack(pady=(0, 32))
 
         button_label = "Open file"
         button_font = font("ui_strong")
@@ -641,12 +656,29 @@ class NoFileScreen(ctk.CTkFrame):
         self.landing_button.pack(ipadx=14, ipady=8)
         self.landing_button.configure(corner_radius=RADIUS_CONTROL)
 
-        ctk.CTkLabel(
-            content,
-            text="User-friendly transcription locally.",
-            font=font("tagline"),
-            text_color=theme("secondary"),
-        ).pack(pady=(18, 0))
+        shortcut = ctk.CTkFrame(content, fg_color="transparent")
+        shortcut.pack(pady=(8, 0))
+        hint_color = theme("shortcut_hint")
+        if sys.platform == "darwin":
+            ctk.CTkLabel(
+                shortcut,
+                text="",
+                image=load_icon(ICON_ASSETS["command"], ICON_SIZES["shortcut"], hint_color),
+                fg_color="transparent",
+            ).pack(side="left")
+            ctk.CTkLabel(
+                shortcut,
+                text="+ O",
+                font=font("meta"),
+                text_color=hint_color,
+            ).pack(side="left", padx=(4, 0))
+        else:
+            ctk.CTkLabel(
+                shortcut,
+                text="ctrl + O",
+                font=font("meta"),
+                text_color=hint_color,
+            ).pack()
 
 
 class MainScreen(ctk.CTkFrame):
@@ -1630,7 +1662,16 @@ class ChatView(ctk.CTkFrame):
             bg=resolve("background"),
             yscrollincrement=1,
         )
-        self._vbar = tk.Scrollbar(self, command=self._canvas.yview)
+        self._vbar = ctk.CTkScrollbar(
+            self,
+            width=SCROLLBAR_WIDTH,
+            corner_radius=SCROLLBAR_RADIUS,
+            border_spacing=SCROLLBAR_BORDER_SPACING,
+            command=self._canvas.yview,
+            fg_color=theme("scrollbar_track"),
+            button_color=theme("scrollbar_thumb"),
+            button_hover_color=theme("scrollbar_thumb_hover"),
+        )
         self._chat = tk.Frame(self._canvas, bg=resolve("background"))
         self._configure_grid()
         self._apply_theme()
@@ -1651,14 +1692,6 @@ class ChatView(ctk.CTkFrame):
         background = resolve("background")
         self._canvas.configure(bg=background)
         self._chat.configure(bg=background)
-        self._vbar.configure(
-            bg=resolve("surface"),
-            troughcolor=background,
-            activebackground=resolve("secondary"),
-            highlightthickness=0,
-            borderwidth=0,
-            elementborderwidth=0,
-        )
 
     def _set_appearance_mode(self, mode_string: str) -> None:
         super()._set_appearance_mode(mode_string)

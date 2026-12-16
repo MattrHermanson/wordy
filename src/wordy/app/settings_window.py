@@ -10,6 +10,9 @@ from wordy.app.theme import (
     ICON_ASSETS,
     ICON_SIZES,
     RADIUS_CONTROL,
+    SCROLLBAR_BORDER_SPACING,
+    SCROLLBAR_RADIUS,
+    SCROLLBAR_WIDTH,
     font,
     theme,
 )
@@ -95,9 +98,14 @@ class SettingsWindow(ctk.CTkToplevel):
             self,
             corner_radius=0,
             fg_color=theme("background"),
-            scrollbar_fg_color=theme("background"),
-            scrollbar_button_color=theme("surface"),
-            scrollbar_button_hover_color=theme("secondary"),
+            scrollbar_fg_color=theme("scrollbar_track"),
+            scrollbar_button_color=theme("scrollbar_thumb"),
+            scrollbar_button_hover_color=theme("scrollbar_thumb_hover"),
+        )
+        self._body._scrollbar.configure(
+            width=SCROLLBAR_WIDTH,
+            corner_radius=SCROLLBAR_RADIUS,
+            border_spacing=SCROLLBAR_BORDER_SPACING,
         )
         self._body.grid(row=0, column=1, sticky="nsew")
         self._body.columnconfigure(0, weight=1)

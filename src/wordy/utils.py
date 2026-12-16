@@ -54,10 +54,33 @@ def load_icon(
     )
 
 
-def load_image(name: str, size: tuple[int, int]) -> ctk.CTkImage:
-    """Load a bundled image while keeping its original colors."""
+def _recolor_image(image: Image.Image, mapping: dict[str, str]) -> Image.Image:
+    """Replace exact RGB colors while preserving each pixel's alpha."""
+    rgb_map = {
+        tuple(int(old[i : i + 2], 16) for i in (1, 3, 5)): tuple(
+            int(new[i : i + 2], 16) for i in (1, 3, 5)
+        )
+        for old, new in mapping.items()
+    }
+    recolored = Image.new("RGBA", image.size)
+    recolored.putdata(
+        [
+            (*rgb_map.get((r, g, b), (r, g, b)), alpha)
+            for r, g, b, alpha in image.get_flattened_data()
+        ]
+    )
+    return recolored
+
+
+def load_image(
+    name: str,
+    size: tuple[int, int],
+    dark_recolor: dict[str, str] | None = None,
+) -> ctk.CTkImage:
+    """Load a bundled image, optionally recoloring exact colors for dark mode."""
     image = Image.open(asset(name)).convert("RGBA")
-    return ctk.CTkImage(light_image=image, dark_image=image.copy(), size=size)
+    dark_image = _recolor_image(image, dark_recolor) if dark_recolor else image.copy()
+    return ctk.CTkImage(light_image=image, dark_image=dark_image, size=size)
 
 
 def load_photo_icon(name: str, size: tuple[int, int], color: str) -> ImageTk.PhotoImage:

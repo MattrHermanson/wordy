@@ -1,14 +1,23 @@
 """Shared constants. Imports nothing from the rest of wordy, so it can never be part of an import cycle."""
 
+import sys
 from pathlib import Path
 
-MODELS_DIR = Path(__file__).resolve().parents[2] / "models"
+_FROZEN = getattr(sys, "frozen", False)
+if _FROZEN:
+    _RUNTIME_ROOT = Path(sys._MEIPASS)  # type: ignore[attr-defined]
+else:
+    _RUNTIME_ROOT = Path(__file__).resolve().parents[2]
+
+MODELS_DIR = _RUNTIME_ROOT / "models"
 MODEL_DIR = MODELS_DIR / "whisper-base"
 DIARIZATION_DIR = MODELS_DIR / "pyannote-speaker-diarization-community-1"
 SAMPLE_RATE = 16000
 
-BASE_DIR = Path(__file__).resolve().parent
-ASSETS_DIR = BASE_DIR / "app" / "assets"
+if _FROZEN:
+    ASSETS_DIR = _RUNTIME_ROOT / "wordy" / "app" / "assets"
+else:
+    ASSETS_DIR = Path(__file__).resolve().parent / "app" / "assets"
 
 
 def asset(name: str) -> Path:

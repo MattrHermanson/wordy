@@ -27,11 +27,24 @@ LIGHT_PALETTE = {
     "secondary": "#60241E",
     "accent": "#E77B49",
     "background": "#F8EADC",
-    "surface": "#F3D2AF",
+    "surface": "#D7BC9C",
     "text": "#1A0A08",
 }
 
-DARK_PALETTE = dict(LIGHT_PALETTE)
+DARK_PALETTE = {
+    "primary": "#E77B49",
+    "secondary": "#D4A88E",
+    "accent": "#AE5430",
+    "background": "#1A0A08",
+    "surface": "#2E1B15",
+    "text": "#F8EADC",
+}
+
+# Wordmark ink maps from the light palette to the dark palette.
+WORDMARK_DARK_RECOLOR = {
+    LIGHT_PALETTE["text"]: DARK_PALETTE["text"],
+    LIGHT_PALETTE["primary"]: DARK_PALETTE["primary"],
+}
 
 SPEAKER_COLOR = "primary"
 
@@ -44,23 +57,31 @@ def _mix(color_a: str, color_b: str, ratio: float) -> str:
     return "#" + "".join(f"{channel:02X}" for channel in mixed)
 
 
-def _tokens(palette: dict[str, str]) -> dict[str, str]:
+def _tokens(palette: dict[str, str], *, dark: bool = False) -> dict[str, str]:
     tokens = dict(palette)
     tokens["text_hover"] = _mix(tokens["text"], tokens["background"], 0.4)
     tokens["surface_hover"] = _mix(tokens["surface"], tokens["text"], 0.08)
-    tokens["rule_on_surface"] = _mix(tokens["text"], tokens["surface"], 0.14)
+    if dark:
+        tokens["rule_on_surface"] = _mix(tokens["surface"], tokens["text"], 0.14)
+        tokens["speaker_hover"] = _mix(tokens[SPEAKER_COLOR], tokens["text"], 0.35)
+    else:
+        tokens["rule_on_surface"] = _mix(tokens["text"], tokens["surface"], 0.14)
+        tokens["speaker_hover"] = _mix(tokens[SPEAKER_COLOR], tokens["background"], 0.35)
     tokens["selection_bg"] = tokens["primary"]
     tokens["selection_fg"] = tokens["background"]
     tokens["progress"] = tokens["primary"]
     tokens["playhead"] = tokens["accent"]
     tokens["control_hover"] = tokens["surface"]
     tokens["tip_border"] = tokens["rule_on_surface"]
-    tokens["speaker_hover"] = _mix(tokens[SPEAKER_COLOR], tokens["background"], 0.35)
+    tokens["shortcut_hint"] = _mix(tokens["secondary"], tokens["background"], 0.45)
+    tokens["scrollbar_track"] = tokens["background"]
+    tokens["scrollbar_thumb"] = tokens["surface"]
+    tokens["scrollbar_thumb_hover"] = tokens["secondary"]
     return tokens
 
 
 LIGHT = _tokens(LIGHT_PALETTE)
-DARK = _tokens(DARK_PALETTE)
+DARK = _tokens(DARK_PALETTE, dark=True)
 
 
 def theme(name: str) -> tuple[str, str]:
@@ -88,6 +109,7 @@ ICON_ASSETS = {
     "open_file": "icons/open-audio-file.png",
     "offline_seal": "icons/offline-seal.png",
     "settings": "icons/settings-sliders.png",
+    "command": "icons/command-symbol-svgrepo-com.png",
 }
 
 # ---------------------------------------------------------------------------
@@ -101,6 +123,7 @@ HAIRLINE_WIDTH = 1
 WORDMARK_SIZE = (220, 65)
 ICON_SIZES = {
     "compact": (16, 16),
+    "shortcut": (12, 12),
     "inline": (20, 20),
     "transport": (24, 24),
 }
@@ -128,6 +151,10 @@ SCRUBBER_TRACK_HEIGHT = 3
 SCRUBBER_TRACK_RADIUS = 2
 SCRUBBER_PLAYHEAD_SIZE = (4, 14)
 SCRUBBER_PLAYHEAD_RADIUS = 2
+
+SCROLLBAR_WIDTH = 12
+SCROLLBAR_RADIUS = RADIUS_CONTROL
+SCROLLBAR_BORDER_SPACING = 2
 
 # ---------------------------------------------------------------------------
 # Typography
@@ -246,6 +273,11 @@ def _register_fonts() -> None:
     for relative in _FONT_FILES:
         _register_font_file(asset(str(Path(_FONTS_DIR) / relative)))
     _FONTS_REGISTERED = True
+
+
+def register_fonts() -> None:
+    """Register bundled fonts before creating the Tk root so Tk sees them in its family cache."""
+    _register_fonts()
 
 
 def init_fonts(text_size: str = "medium") -> None:

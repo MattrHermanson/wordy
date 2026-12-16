@@ -32,3 +32,8 @@ reportUnusedCallResult = false
 
 [tool.ruff]
 line-length = 100
+
+[dependency-groups]
+dev = [
+    "pyinstaller>=6.22.3",
+]

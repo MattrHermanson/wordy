@@ -1,0 +1,29 @@
+name: build
+on:
+  workflow_dispatch:
+  push:
+    tags: ["v*"]
+
+jobs:
+  build:
+    strategy:
+      matrix:
+        os: [windows-latest, macos-latest, ubuntu-22.04]
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v6
+      - uses: astral-sh/setup-uv@18d369b23da25a81e9458561248e1aafff6a70fa # v10.3.1
+      - if: runner.os == 'Linux'
+        run: sudo apt-get update && sudo apt-get install -y libportaudio2
+      - run: uv sync --locked
+      - run: uv run --locked pyinstaller --clean --noconfirm Wordy.spec
+      - if: runner.os == 'Windows'
+        run: Compress-Archive dist/Wordy Wordy-windows.zip
+      - if: runner.os == 'macOS'
+        run: ditto -c -k --keepParent dist/Wordy.app Wordy-macos.zip
+      - if: runner.os == 'Linux'
+        run: tar -C dist -czf Wordy-linux.tar.gz Wordy
+      - uses: actions/upload-artifact@v6
+        with:
+          name: Wordy-${{ runner.os }}
+          path: Wordy-*
