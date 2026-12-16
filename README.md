@@ -69,7 +69,7 @@
     </td>
     <td width="50%" valign="top">
       <h3 align="center">💾 Auto-Save &amp; Export</h3>
-      <p align="center">Autosave lets you resume anytime, with clean <code>.txt</code> export options when finished.</p>
+      <p align="center">Autosave lets you resume anytime, with useful export options when finished.</p>
     </td>
   </tr>
 </table>
