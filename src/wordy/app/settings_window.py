@@ -59,7 +59,7 @@ class SettingsWindow(ctk.CTkToplevel):
         sidebar.columnconfigure(0, weight=1)
 
         header = ctk.CTkFrame(sidebar, fg_color="transparent")
-        header.grid(row=0, column=0, sticky="ew", padx=16, pady=(16, 12))
+        header.grid(row=0, column=0, sticky="ew", padx=16, pady=(12, 8))
         ctk.CTkLabel(
             header,
             text="",
@@ -87,7 +87,7 @@ class SettingsWindow(ctk.CTkToplevel):
                 text_color=theme("text"),
                 command=lambda page_id=page.id: self._show_page(page_id),
             )
-            button.grid(row=row, column=0, sticky="ew", padx=8, pady=3)
+            button.grid(row=row, column=0, sticky="ew", padx=8, pady=1)
             self._nav_buttons[page.id] = button
 
     def _build_content(self) -> None:
@@ -174,7 +174,7 @@ class SettingsWindow(ctk.CTkToplevel):
             anchor="w",
             text_color=theme("text"),
         )
-        heading.grid(row=0, column=0, columnspan=2, sticky="ew", padx=24, pady=(20, 12))
+        heading.grid(row=0, column=0, columnspan=2, sticky="ew", padx=24, pady=(14, 8))
 
         page_settings = [setting for setting in SETTINGS if setting.page == page_id]
         if not page_settings:
@@ -185,13 +185,13 @@ class SettingsWindow(ctk.CTkToplevel):
                 text_color=theme("secondary"),
                 anchor="w",
             )
-            empty.grid(row=1, column=0, columnspan=2, sticky="ew", padx=24, pady=8)
+            empty.grid(row=1, column=0, columnspan=2, sticky="ew", padx=24, pady=6)
         for row, setting in enumerate(page_settings, start=1):
             self._build_setting_row(content, row, setting)
 
     def _build_setting_row(self, parent, row: int, setting: Setting) -> None:
         labels = ctk.CTkFrame(parent, fg_color="transparent")
-        labels.grid(row=row, column=0, sticky="ew", padx=(24, 16), pady=12)
+        labels.grid(row=row, column=0, sticky="ew", padx=(24, 16), pady=6)
         labels.columnconfigure(0, weight=1)
 
         name = ctk.CTkLabel(
@@ -216,7 +216,7 @@ class SettingsWindow(ctk.CTkToplevel):
         description.grid(row=1, column=0, sticky="w", pady=(2, 0))
 
         field = self._make_field(parent, setting)
-        field.grid(row=row, column=1, sticky="e", padx=(0, 24), pady=12)
+        field.grid(row=row, column=1, sticky="e", padx=(0, 24), pady=6)
 
     def _make_field(self, parent, setting: Setting) -> ctk.CTkBaseClass:
         if setting.kind == "choice":

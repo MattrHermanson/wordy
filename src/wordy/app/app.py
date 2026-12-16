@@ -634,17 +634,17 @@ class NoFileScreen(ctk.CTkFrame):
             font=button_font,
             width=0,
             height=0,
-            corner_radius=RADIUS_CONTROL,
             fg_color=theme("primary"),
             hover_color=theme("secondary"),
             text_color=theme("background"),
         )
         self.landing_button.pack(ipadx=14, ipady=8)
+        self.landing_button.configure(corner_radius=RADIUS_CONTROL)
 
         ctk.CTkLabel(
             content,
             text="User-friendly transcription locally.",
-            font=font("body"),
+            font=font("tagline"),
             text_color=theme("secondary"),
         ).pack(pady=(18, 0))
 

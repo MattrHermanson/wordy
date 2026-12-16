@@ -94,8 +94,8 @@ ICON_ASSETS = {
 # Shape, spacing, and component sizing
 # ---------------------------------------------------------------------------
 
-RADIUS_CONTROL = 8
-RADIUS_CARD = 10
+RADIUS_CONTROL = 4
+RADIUS_CARD = 4
 HAIRLINE_WIDTH = 1
 
 WORDMARK_SIZE = (220, 65)
@@ -135,6 +135,8 @@ SCRUBBER_PLAYHEAD_RADIUS = 2
 
 _FONTS_DIR = "fonts"
 _FONT_FILES = (
+    "DM_Sans/static/DMSans-Regular.ttf",
+    "DM_Sans/static/DMSans-Bold.ttf",
     "DM_Serif_Display/DMSerifDisplay-Regular.ttf",
     "Newsreader/static/Newsreader_14pt-Regular.ttf",
     "Newsreader/static/Newsreader_14pt-SemiBold.ttf",
@@ -145,16 +147,41 @@ _FONT_FILES = (
 _FONT_FAMILIES = {
     "heading": ("DM Serif Display", "Georgia", "normal"),
     "speaker": ("DM Serif Display", "Georgia", "normal"),
-    "body": ("Newsreader 14pt", "Georgia", "normal"),
-    "ui": ("Newsreader 14pt", "Georgia", "normal"),
-    "ui_strong": ("Newsreader 14pt", "Georgia", "bold"),
-    "meta": ("Newsreader 9pt", "Georgia", "normal"),
+    "body": ("DM Sans", "Georgia", "normal"),
+    "ui": ("DM Sans", "Georgia", "normal"),
+    "ui_strong": ("DM Sans", "Georgia", "bold"),
+    "meta": ("DM Sans", "Georgia", "normal"),
+    "tagline": ("Newsreader 14pt", "Georgia", "normal"),
 }
 
 FONT_SIZE_PRESETS = {
-    "small": {"heading": 22, "speaker": 14, "body": 14, "ui": 14, "ui_strong": 14, "meta": 11},
-    "medium": {"heading": 26, "speaker": 16, "body": 16, "ui": 15, "ui_strong": 15, "meta": 12},
-    "large": {"heading": 30, "speaker": 18, "body": 18, "ui": 17, "ui_strong": 17, "meta": 13},
+    "small": {
+        "heading": 22,
+        "speaker": 14,
+        "body": 14,
+        "ui": 14,
+        "ui_strong": 14,
+        "meta": 11,
+        "tagline": 14,
+    },
+    "medium": {
+        "heading": 26,
+        "speaker": 16,
+        "body": 16,
+        "ui": 15,
+        "ui_strong": 15,
+        "meta": 12,
+        "tagline": 16,
+    },
+    "large": {
+        "heading": 30,
+        "speaker": 18,
+        "body": 18,
+        "ui": 17,
+        "ui_strong": 17,
+        "meta": 13,
+        "tagline": 18,
+    },
 }
 
 _FONTS: dict[str, ctk.CTkFont] = {}
