@@ -31,11 +31,8 @@ LIGHT_PALETTE = {
     "text": "#1A0A08",
 }
 
-# Dark mode currently mirrors light mode. Change these values independently once a dark palette
-# is designed; widgets already pick the active mode's color.
 DARK_PALETTE = dict(LIGHT_PALETTE)
 
-# One ink for every speaker label, regardless of speaker order.
 SPEAKER_COLOR = "primary"
 
 

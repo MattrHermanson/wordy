@@ -54,15 +54,16 @@ class Setting:
 
 PAGES: tuple[Page, ...] = (
     Page("general", "General"),
+    Page("appearance", "Appearance"),
     Page("advanced", "Advanced"),
 )
 
 SETTINGS: tuple[Setting, ...] = (
     Setting(
         key="appearance_mode",
-        page="general",
-        label="Mode",
-        description="Choose whether Wordy follows your system appearance or stays light or dark.",
+        page="appearance",
+        label="Appearance",
+        description="",
         kind="choice",
         default="system",
         choices=(
@@ -72,19 +73,12 @@ SETTINGS: tuple[Setting, ...] = (
         ),
     ),
     Setting(
-        key="processing_device",
+        key="gpu_accelerated",
         page="general",
-        label="Processing device",
-        description=(
-            "Automatically use an available GPU or always run transcription on the CPU. "
-            "Applies to new transcriptions."
-        ),
-        kind="choice",
-        default="auto",
-        choices=(
-            Choice("Automatic", "auto"),
-            Choice("CPU", "cpu"),
-        ),
+        label="GPU accelerated",
+        description=("Use your GPU to speed up transcription."),
+        kind="bool",
+        default=True,
     ),
     Setting(
         key="playback_context",
@@ -102,8 +96,8 @@ SETTINGS: tuple[Setting, ...] = (
     ),
     Setting(
         key="transition_curve",
-        page="general",
-        label="Motion curve",
+        page="appearance",
+        label="Animation",
         description=(
             "Easing used when the playhead and transcript move to a new position. Snappy starts "
             "quickly, natural eases in and out, and linear moves at a constant speed."
@@ -118,9 +112,9 @@ SETTINGS: tuple[Setting, ...] = (
     ),
     Setting(
         key="text_size",
-        page="general",
+        page="appearance",
         label="Text size",
-        description="Adjust the size of transcript text and interface labels.",
+        description="",
         kind="choice",
         default="medium",
         choices=(
@@ -133,9 +127,7 @@ SETTINGS: tuple[Setting, ...] = (
         key="audio_output_device",
         page="general",
         label="Audio output device",
-        description=(
-            "Output used for new playback. A missing device falls back to the system default."
-        ),
+        description=(""),
         kind="output_device",
         default="default",
     ),
@@ -216,6 +208,13 @@ class SettingsStore:
         if not isinstance(values, dict):
             print(f"Ignoring malformed settings file at {store.path}")
             return store
+        # Migrate the old Automatic/CPU choice to the GPU accelerated toggle.
+        if "gpu_accelerated" not in values and "processing_device" in values:
+            legacy = values["processing_device"]
+            if legacy == "cpu":
+                values["gpu_accelerated"] = False
+            elif legacy == "auto":
+                values["gpu_accelerated"] = True
         for setting in SETTINGS:
             if setting.key not in values:
                 continue

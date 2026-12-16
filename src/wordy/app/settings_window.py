@@ -228,17 +228,25 @@ class SettingsWindow(ctk.CTkToplevel):
 
         if setting.kind == "bool":
             variable = tk.BooleanVar(master=self, value=self._settings.get(setting.key))
-            return ctk.CTkSwitch(
+            switch = ctk.CTkSwitch(
                 parent,
-                text="",
-                width=52,
+                text="Yes" if variable.get() else "No",
                 variable=variable,
                 fg_color=theme("surface"),
                 progress_color=theme("accent"),
                 button_color=theme("text"),
                 button_hover_color=theme("text"),
-                command=lambda s=setting, var=variable: self._change_setting(s, var.get()),
+                font=font("ui"),
+                text_color=theme("text"),
             )
+
+            def on_toggle(s=setting, var=variable, sw=switch) -> None:
+                value = bool(var.get())
+                sw.configure(text="Yes" if value else "No")
+                self._change_setting(s, value)
+
+            switch.configure(command=on_toggle)
+            return switch
 
         raise ValueError(f"Unsupported field kind {setting.kind!r} for setting {setting.key!r}")
 

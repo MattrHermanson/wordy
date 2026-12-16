@@ -279,7 +279,7 @@ class App(tk.Tk):
         """Decode and process only unfinished stages off the UI thread; the worker only sends
         queue messages, all widget/session changes happen on the Tk thread."""
         event_queue = self._q
-        force_cpu = self.force_cpu or self.settings.get("processing_device") == "cpu"
+        force_cpu = self.force_cpu or not self.settings.get("gpu_accelerated")
         batch_size = int(self.settings.get("whisper_batch_size"))
         transcribe_ack = threading.Event()
         self._transcribe_ack = transcribe_ack
