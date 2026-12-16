@@ -127,7 +127,7 @@ SETTINGS: tuple[Setting, ...] = (
         key="audio_output_device",
         page="general",
         label="Audio output device",
-        description=(""),
+        description="",
         kind="output_device",
         default="default",
     ),

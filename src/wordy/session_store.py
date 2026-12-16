@@ -148,12 +148,9 @@ class SessionStore:
         return self._store_dir / f"{hash_key}.json"
 
     def save(self, data: dict) -> bool:
-        """Save with atomic write; invalid sessions are refused."""
-        try:
-            validate_session_data(data)
-        except ValueError as exc:
-            print(f"Refusing to save invalid session: {exc}")
-            return False
+        """Save with atomic write. Invalid data raises: a save that would be refused is a
+        developer bug, not a runtime condition."""
+        validate_session_data(data)
 
         try:
             write_json_atomic(self._session_path, data, prefix="session_", compact=True)

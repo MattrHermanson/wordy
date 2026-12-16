@@ -1,19 +1,5 @@
 """Tk main thread owns widgets and session state; a worker thread decodes/transcribes and reports via a queue. Playback position is read from PlaybackManager into the Scrubber."""
 
-# ------------------------ TODO List ------------------------------
-# 1. Scrubber bar ui is ugly
-# 2. UI style needs reword
-# 3. What is progress time for, pretty useless rn.
-# 4. Better progress bar interpolation
-# 5. Ability to rerun transcription
-# 6. UI freeze when combining large amount of bubbles (e.i. 2 -> 1 speaker)
-# 7. No undo for combining speakers
-# 8. No undo for text edit
-# 9. app = BUNDLE(
-#    info_plist={
-#        'NSHighResolutionCapable': True,
-#    },
-
 import os
 import queue
 import re
@@ -29,6 +15,14 @@ import customtkinter as ctk
 
 from wordy.app.animation import Tween, curve_for
 from wordy.app.help_tips import TipManager
+from wordy.app.scrolling import (
+    bind_precise_scroll,
+    pointer_over,
+    precise_scroll_dy,
+    scroll_canvas_by_pixels,
+    widget_at_pointer,
+    widget_contains,
+)
 from wordy.app.settings_window import SettingsWindow
 from wordy.app.theme import (
     APP_ICON_ASSET,
@@ -39,12 +33,12 @@ from wordy.app.theme import (
     ICON_SIZES,
     RADIUS_CARD,
     RADIUS_CONTROL,
-    SCRUBBER_HEIGHT,
-    SCRUBBER_PLAYHEAD_RADIUS,
-    SCRUBBER_PLAYHEAD_SIZE,
     SCROLLBAR_BORDER_SPACING,
     SCROLLBAR_RADIUS,
     SCROLLBAR_WIDTH,
+    SCRUBBER_HEIGHT,
+    SCRUBBER_PLAYHEAD_RADIUS,
+    SCRUBBER_PLAYHEAD_SIZE,
     SCRUBBER_TRACK_HEIGHT,
     SCRUBBER_TRACK_RADIUS,
     SPEAKER_COLOR,
@@ -68,10 +62,10 @@ from wordy.session import SessionManager
 from wordy.settings import SettingsStore
 from wordy.utils import fmt, load_icon, load_image, load_photo_icon
 
-STAGES = ["decode", "transcribe", "diarize", "ready"]
-
-# Share of overall progress each stage represents (sums to 1.0). Tune from a real run.
+# Worker stages in execution order, with each stage's share of overall progress
+# (the weights sum to 1.0).
 STAGE_WEIGHTS = {"decode": 0.05, "transcribe": 0.65, "diarize": 0.30}
+STAGE_INDEX = {stage: index for index, stage in enumerate(STAGE_WEIGHTS)}
 
 
 class App(tk.Tk):
@@ -106,7 +100,7 @@ class App(tk.Tk):
         self._q = queue.Queue()
         self._poll_job: str | None = None
         self._tick_job: str | None = None
-        self._stage_status = {stage: "queued" for stage in STAGES}
+        self._stage_status = {stage: "queued" for stage in STAGE_WEIGHTS}
         self._stage_fraction: dict[str, float] = {}  # 0..1 within the active stage
         self._last_export_dir: str | None = None
         self._time_start: float | None = None
@@ -132,7 +126,6 @@ class App(tk.Tk):
 
         self.bind("<space>", self._on_space, add="+")
         self._bind_settings()
-        self._render_stages()
         self.protocol("WM_DELETE_WINDOW", self.on_quit)
         self._tick_job = self.after(100, self._tick)
         self.after(300, lambda: self.tips.notify("launch"))
@@ -247,7 +240,7 @@ class App(tk.Tk):
             messagebox.showerror("Could not open file", str(exc))
             return
 
-        self._stage_status = {stage: "queued" for stage in STAGES}
+        self._stage_status = {stage: "queued" for stage in STAGE_WEIGHTS}
         self._stage_fraction = {}
         stages = {"transcribe": "pending", "diarize": "pending"}
         saved_windows: list[dict] = []
@@ -269,7 +262,6 @@ class App(tk.Tk):
             progress=self._stage_progress(),
             step="decode",
         )
-        self._render_stages()
         self._show_main_screen()
 
         self._start_worker(path, stages, saved_windows, saved_words)
@@ -363,7 +355,6 @@ class App(tk.Tk):
                 stage, status = message[1], message[2]
                 if stage in self._stage_status:
                     self._stage_status[stage] = status
-                self._render_stages()
                 self.main_screen.status.update_status(
                     progress=self._stage_progress(),
                     step=stage,
@@ -424,13 +415,11 @@ class App(tk.Tk):
             else:
                 session.save_final(duration=self.playback.duration)
 
-            self.main_screen.chat.attach(session, self.playback)
+            self.main_screen.chat.attach(session)
             self.main_screen.scrubber.set_total_duration(self.playback.duration)
             self.main_screen.scrubber.update_position(0.0)
             self.main_screen.scrubber.set_playing(False)
 
-            self._stage_status["ready"] = "done"
-            self._render_stages()
             self.main_screen.status.set_complete()
             self.main_screen.status.update_status(file=session.source_path)
             self.busy = False
@@ -449,7 +438,7 @@ class App(tk.Tk):
             except Exception:
                 pass
 
-        self.main_screen.chat._commit_active()
+        self._commit_all_edits()
         self.main_screen.chat.attach_empty()
         self.playback = None
         self.session = None
@@ -459,11 +448,7 @@ class App(tk.Tk):
         self.tips.cancel()
         messagebox.showerror("Processing failed", error_text)
 
-    def _render_stages(self) -> None:
-        stage_text = "   ".join(f"{stage}: {self._stage_status[stage]}" for stage in STAGES)
-        self.main_screen.status.update_status(step=stage_text)
-
-    def _on_space(self, _event=None):
+    def _on_space(self, _event=None) -> str | None:
         if self.playback is None or self.main_screen.chat.is_editing():
             return None
         self.main_screen.scrubber.toggle_playback()
@@ -491,13 +476,6 @@ class App(tk.Tk):
         position = self.playback.position()
         self.main_screen.scrubber.set_playing(False)
         self.main_screen.scrubber.update_position(position)
-
-    def on_stop(self) -> None:
-        if self.playback is not None:
-            self.playback.stop()
-        self.main_screen.scrubber.cancel_position_animation()
-        self.main_screen.scrubber.set_playing(False)
-        self.main_screen.scrubber.update_position(0.0)
 
     def on_scrubber_seek(self, seconds: float) -> None:
         """Restart audio at the selected position if playing; otherwise move the paused playhead
@@ -539,8 +517,8 @@ class App(tk.Tk):
         self._tick_job = self.after(100, self._tick)
 
     def _commit_all_edits(self) -> None:
-        if hasattr(self, "main_screen") and self.main_screen.chat is not None:
-            self.main_screen.chat._commit_active()
+        """Commit any in-progress text or speaker edit in the chat view."""
+        self.main_screen.chat._commit_active()
 
     def on_export(self) -> None:
         if not self.session or not self.session.bubbles:
@@ -624,9 +602,7 @@ class NoFileScreen(ctk.CTkFrame):
         self.wordmark = ctk.CTkLabel(
             content,
             text="",
-            image=load_image(
-                WORDMARK_ASSET, WORDMARK_SIZE, dark_recolor=WORDMARK_DARK_RECOLOR
-            ),
+            image=load_image(WORDMARK_ASSET, WORDMARK_SIZE, dark_recolor=WORDMARK_DARK_RECOLOR),
             fg_color="transparent",
         )
         self.wordmark.pack(pady=(0, 4))
@@ -687,8 +663,8 @@ class MainScreen(ctk.CTkFrame):
         self.status = StatusBar(self)
         self.chat = ChatView(
             self,
-            settings=app.settings,
             on_play_range=app.play_range,
+            settings=app.settings,
             on_tip_action=app.tips.performed,
         )
         self.scrubber = Scrubber(
@@ -696,7 +672,6 @@ class MainScreen(ctk.CTkFrame):
             on_seek=app.on_scrubber_seek,
             on_play=app.on_play,
             on_pause=app.on_pause,
-            on_stop=app.on_stop,
             settings=app.settings,
         )
 
@@ -714,7 +689,7 @@ class StatusBar(ctk.CTkFrame):
     ETA_CALC_THRESHOLD = 2.5
     ETA_DONE_THRESHOLD = 98
 
-    TOTAL_STAGES = 3  # decode, transcribe, diarize
+    TOTAL_STAGES = len(STAGE_WEIGHTS)  # decode, transcribe, diarize
 
     # Cell widths in logical px (customtkinter applies DPI scaling itself)
     FILE_COL_WIDTH = 200
@@ -727,8 +702,6 @@ class StatusBar(ctk.CTkFrame):
     PROGRESS_COLOR = theme("progress")
     ERROR_COLOR = theme("primary")
     TRACK_COLOR = theme("surface")  # (light mode, dark mode)
-
-    _STAGE_INDEX = {stage: index for index, stage in enumerate(("decode", "transcribe", "diarize"))}
 
     _current_file: str | None
     _current_progress: float
@@ -867,12 +840,12 @@ class StatusBar(ctk.CTkFrame):
     def _get_stage_index(self, step: str) -> int:
         """Map a step name to 0/1/2, accepting "decode"/"decoding" forms; unknown names keep the
         current index."""
-        return self._STAGE_INDEX.get(step.lower(), self._current_stage_index)
+        return STAGE_INDEX.get(step.lower(), self._current_stage_index)
 
     def _calculate_eta(self, progress: float, time_elapsed: float) -> int:
         if progress < self.ETA_CALC_THRESHOLD or progress >= self.ETA_DONE_THRESHOLD:
             return 0
-        return int(round(time_elapsed * (100 - progress) / progress))
+        return round(time_elapsed * (100 - progress) / progress)
 
     def _format_eta_display(self, eta: int) -> str:
         if eta == 0 and self._current_progress < self.ETA_CALC_THRESHOLD:
@@ -960,7 +933,6 @@ class Bubble(ctk.CTkFrame):
     speaker name and the transcript are edited in place in the same tk.Text widget so styling and
     layout never change."""
 
-    BODY_FG = theme("text")  # (light mode, dark mode)
     BODY_BG = theme("surface")
 
     def __init__(
@@ -1095,16 +1067,10 @@ class Bubble(ctk.CTkFrame):
             if not self.winfo_exists():
                 return
             x_root, y_root = self.winfo_pointerxy()
-            target = self.winfo_containing(x_root, y_root)
-        except KeyError, tk.TclError:
+        except tk.TclError:
             return
-        widget = target
-        inside = False
-        while widget is not None:
-            if widget is self:
-                inside = True
-                break
-            widget = getattr(widget, "master", None)
+        target = widget_at_pointer(self, x_root, y_root)
+        inside = target is not None and widget_contains(self, target)
         editing = self.edit_widget is not None or self._editing_speaker
         self._set_copy_visible(inside and not editing)
         if not inside or editing:
@@ -1629,17 +1595,14 @@ class ChatView(ctk.CTkFrame):
     def __init__(
         self,
         parent,
-        session_manager: SessionManager | None = None,
-        playback_manager: PlaybackManager | None = None,
-        on_play_range=None,
+        on_play_range,
         settings: SettingsStore | None = None,
         on_tip_action=None,
     ):
-        """Create the scrollable view. With a session, render it straight away; otherwise the view
-        stays empty until attach() is called (MainScreen builds it before a file is open)."""
+        """Create the scrollable view. It stays empty until attach() is called (MainScreen
+        builds it before a file is open)."""
         super().__init__(parent, fg_color=theme("background"), corner_radius=0)
-        self.session = session_manager
-        self.playback = playback_manager
+        self.session: SessionManager | None = None
         self._on_play_range = on_play_range
         self._on_tip_action = on_tip_action
         self.settings = settings if settings is not None else SettingsStore()
@@ -1715,15 +1678,13 @@ class ChatView(ctk.CTkFrame):
             "<Configure>", lambda e: self._canvas.configure(scrollregion=self._canvas.bbox("all"))
         )
 
-    def attach(self, session_manager: SessionManager, playback_manager: PlaybackManager) -> None:
+    def attach(self, session_manager: SessionManager) -> None:
         self.session = session_manager
-        self.playback = playback_manager
         self.render_bubbles(self.session.bubbles, self.session.speakers)
 
     def attach_empty(self) -> None:
         self.clear_bubbles()
         self.session = None
-        self.playback = None
 
     def render_bubbles(self, bubbles: list[dict], speakers: dict[str, str]) -> None:
         """Render contiguous same-name bubbles as one Bubble in that name's lane, reusing
@@ -1912,17 +1873,17 @@ class ChatView(ctk.CTkFrame):
     def get_bubble(self, index: int) -> dict:
         """Session bubble `index`, falling back to the data last passed to render_bubbles()."""
         b = self.session.get_bubble(index) if self.session is not None else None
-        return b if b else self._bubble_data[index]
+        if b is not None:
+            return b
+        if not 0 <= index < len(self._bubble_data):
+            raise IndexError(f"no transcript bubble at index {index}")
+        return self._bubble_data[index]
 
     def bubble_text(self, index: int) -> str:
         return self.get_bubble(index).get("text", "")
 
     def _play(self, start: float, end: float) -> None:
-        actual_start = max(0.0, start)
-        if self._on_play_range is not None:
-            self._on_play_range(actual_start, end)
-        elif self.playback is not None:
-            self.playback.play(actual_start, end)
+        self._on_play_range(max(0.0, start), end)
 
     def on_bubble_play(self, index: int, padding: float = 0.0) -> None:
         bubble = self.get_bubble(index)
@@ -2054,19 +2015,8 @@ class ChatView(ctk.CTkFrame):
         for seq in ("<MouseWheel>", "<Button-4>", "<Button-5>"):
             tw.bind(seq, lambda e: (self._on_wheel(e), "break")[1])
 
-    def _pointer_inside(self, x_root: int, y_root: int) -> bool:
-        try:
-            w = self.winfo_containing(x_root, y_root)
-        except KeyError, tk.TclError:
-            return False
-        while w is not None:
-            if w == self:
-                return True
-            w = w.master
-        return False
-
     def _on_wheel(self, event) -> None:
-        if not self._pointer_inside(event.x_root, event.y_root):
+        if not pointer_over(self, event.x_root, event.y_root):
             return
         if event.num == 4:
             units = -3
@@ -2085,28 +2035,15 @@ class ChatView(ctk.CTkFrame):
 
     def _bind_touchpad(self) -> None:
         """Tk 9 sends trackpad scrolling as <TouchpadScroll>, not <MouseWheel>."""
-        cmd = self.register(self._on_touchpad)
-        try:
-            self.tk.call("bind", "all", "<TouchpadScroll>", f"+{cmd} %X %Y %D")
-        except tk.TclError:
-            pass  # Tk 8.6 doesn't know this event; <MouseWheel> covers it there
+        bind_precise_scroll(self, "all", self._on_touchpad)
 
     def _on_touchpad(self, x_root, y_root, packed) -> None:
-        if not self._pointer_inside(int(x_root), int(y_root)):
+        if not pointer_over(self, int(x_root), int(y_root)):
             return
-        _dx, dy = (
-            int(float(v))
-            for v in self.tk.splitlist(self.tk.call("tk::PreciseScrollDeltas", packed))
-        )
-        bbox = self._canvas.bbox("all")
-        if not dy or not bbox:
-            return
-        total = bbox[3] - bbox[1]
-        if total <= self._canvas.winfo_height():
-            return
-        self._cancel_scroll_animation()
-        # dy is in pixels; move the view by -dy, like Tk's own bindings do
-        self._canvas.yview_moveto(self._canvas.yview()[0] - dy / total)
+        dy = precise_scroll_dy(self, packed)
+        if dy:
+            self._cancel_scroll_animation()
+            scroll_canvas_by_pixels(self._canvas, dy)
 
 
 class Scrubber(ctk.CTkFrame):
@@ -2123,7 +2060,6 @@ class Scrubber(ctk.CTkFrame):
         *,
         on_play=None,
         on_pause=None,
-        on_stop=None,
         settings: SettingsStore | None = None,
     ) -> None:
         super().__init__(
@@ -2134,7 +2070,6 @@ class Scrubber(ctk.CTkFrame):
         self._seek_callback = on_seek
         self._play_callback = on_play
         self._pause_callback = on_pause
-        self._stop_callback = on_stop
         self.settings = settings if settings is not None else SettingsStore()
 
         self._is_playing = False

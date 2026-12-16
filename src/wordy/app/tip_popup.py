@@ -58,9 +58,7 @@ class TipPopup(ctk.CTkFrame):
             font=font("ui_strong"),
             text_color=theme("primary"),
         )
-        self._title_label.pack(
-            anchor="w", padx=(TIP_PADDING, 0), pady=(TIP_PADDING, TIP_TITLE_GAP)
-        )
+        self._title_label.pack(anchor="w", padx=(TIP_PADDING, 0), pady=(TIP_PADDING, TIP_TITLE_GAP))
 
         self._body_label = ctk.CTkLabel(
             self,

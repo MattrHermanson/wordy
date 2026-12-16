@@ -6,6 +6,12 @@ from tkinter import messagebox
 
 import customtkinter as ctk
 
+from wordy.app.scrolling import (
+    bind_precise_scroll,
+    pointer_over,
+    precise_scroll_dy,
+    scroll_canvas_by_pixels,
+)
 from wordy.app.theme import (
     ICON_ASSETS,
     ICON_SIZES,
@@ -112,47 +118,15 @@ class SettingsWindow(ctk.CTkToplevel):
 
     def _bind_touchpad(self) -> None:
         """Tk 9 sends trackpad scrolling as <TouchpadScroll>, not <MouseWheel>."""
-        self._touchpad_command = self.register(self._on_touchpad)
-        try:
-            self.tk.call(
-                "bind",
-                str(self),
-                "<TouchpadScroll>",
-                f"+{self._touchpad_command} %X %Y %D",
-            )
-        except tk.TclError:
-            pass  # Tk 8.6 doesn't know this event; CTkScrollableFrame handles MouseWheel
-
-    def _pointer_over_scroll_area(self, x_root: int, y_root: int) -> bool:
-        try:
-            widget = self.winfo_containing(x_root, y_root)
-        except KeyError, tk.TclError:
-            return False
-        area = self._body._parent_frame
-        while widget is not None:
-            if widget is area:
-                return True
-            widget = getattr(widget, "master", None)
-        return False
+        self._touchpad_command = bind_precise_scroll(self, str(self), self._on_touchpad)
 
     def _on_touchpad(self, x_root, y_root, packed) -> None:
-        if not self._pointer_over_scroll_area(int(x_root), int(y_root)):
+        # Only scroll when the pointer is over the scrollable settings area itself.
+        area = self._body._parent_frame
+        if not pointer_over(area, int(x_root), int(y_root)):
             return
-        _dx, dy = (
-            int(float(value))
-            for value in self.tk.splitlist(self.tk.call("tk::PreciseScrollDeltas", packed))
-        )
-        self._scroll_by_pixels(dy)
-
-    def _scroll_by_pixels(self, dy: int) -> None:
-        canvas = self._body._parent_canvas
-        bbox = canvas.bbox("all")
-        if not dy or not bbox:
-            return
-        total = bbox[3] - bbox[1]
-        if total <= canvas.winfo_height():
-            return
-        canvas.yview_moveto(canvas.yview()[0] - dy / total)
+        dy = precise_scroll_dy(self, packed)
+        scroll_canvas_by_pixels(self._body._parent_canvas, dy)
 
     def _show_page(self, page_id: str) -> None:
         page = next((page for page in PAGES if page.id == page_id), None)
@@ -212,16 +186,16 @@ class SettingsWindow(ctk.CTkToplevel):
         )
         name.grid(row=0, column=0, sticky="w")
 
-        description = ctk.CTkLabel(
-            labels,
-            text=setting.description,
-            font=font("body"),
-            text_color=theme("secondary"),
-            anchor="w",
-            justify="left",
-            wraplength=340,
-        )
-        description.grid(row=1, column=0, sticky="w", pady=(2, 0))
+        if setting.description:
+            ctk.CTkLabel(
+                labels,
+                text=setting.description,
+                font=font("body"),
+                text_color=theme("secondary"),
+                anchor="w",
+                justify="left",
+                wraplength=340,
+            ).grid(row=1, column=0, sticky="w", pady=(2, 0))
 
         field = self._make_field(parent, setting)
         field.grid(row=row, column=1, sticky="e", padx=(0, 24), pady=6)

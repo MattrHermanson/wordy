@@ -9,11 +9,11 @@ def output_device_choices() -> list[tuple[str, str]]:
     choices = [("System default", "default")]
     try:
         devices = sd.query_devices()
-    except Exception:  # noqa: BLE001 - audio backends can fail in backend-specific ways
+    except Exception:
         return choices
     try:
         hostapis = sd.query_hostapis()
-    except Exception:  # noqa: BLE001
+    except Exception:
         hostapis = []
 
     seen: set[str] = set()
@@ -21,7 +21,7 @@ def output_device_choices() -> list[tuple[str, str]]:
         try:
             if int(info.get("max_output_channels", 0)) <= 0:
                 continue
-        except (TypeError, ValueError):
+        except TypeError, ValueError:
             continue
         name = str(info.get("name", "")).strip()
         if not name or name == "default" or name in seen:
@@ -30,7 +30,7 @@ def output_device_choices() -> list[tuple[str, str]]:
         hostapi_name = ""
         try:
             hostapi_name = str(hostapis[int(info.get("hostapi", -1))].get("name", ""))
-        except (IndexError, KeyError, TypeError, ValueError):
+        except IndexError, KeyError, TypeError, ValueError:
             pass
         label = f"{name} ({hostapi_name})" if hostapi_name else name
         choices.append((label, name))
@@ -42,13 +42,13 @@ def _resolve_output_device(name: str | None) -> int | None:
         return None
     try:
         devices = sd.query_devices()
-    except Exception:  # noqa: BLE001
+    except Exception:
         return None
     for index, info in enumerate(devices):
         try:
             if int(info.get("max_output_channels", 0)) <= 0:
                 continue
-        except (TypeError, ValueError):
+        except TypeError, ValueError:
             continue
         if str(info.get("name", "")).strip() == name:
             return index

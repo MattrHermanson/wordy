@@ -301,7 +301,7 @@ def group_by_speaker(words: list[dict]) -> list[dict]:
 
 
 def default_speaker_names(bubbles: list[dict]) -> dict[str, str]:
-    """SPEAKER_01 -> "A", SPEAKER_00 -> "B"... by order of first appearance."""
+    """Name speakers "A", "B", ... in order of first appearance."""
     names: dict[str, str] = {}
     for b in bubbles:
         if b["speaker"] not in names:

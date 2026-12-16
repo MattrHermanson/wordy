@@ -33,6 +33,22 @@ reportUnusedCallResult = false
 [tool.ruff]
 line-length = 100
 
+[tool.ruff.lint]
+ignore = [
+    # Broad exception handlers are deliberate: the worker thread reports failures through the
+    # queue instead of crashing, and persistence helpers fall back to defaults on any I/O error.
+    "BLE001",
+    # Some Tk cleanups (after_cancel, destroy) are best-effort and must never raise.
+    "S110",
+    # Validators reject wrong-typed *values* with ValueError by design.
+    "TRY004",
+]
+
+[tool.ruff.lint.per-file-ignores]
+# `SettingsStore.load` annotates its own enclosing class. Valid on Python 3.15 via PEP 649
+# deferred annotations, which evaluate the name only when the return type is inspected.
+"src/wordy/settings.py" = ["F821"]
+
 [dependency-groups]
 dev = [
     "pyinstaller>=6.22.3",

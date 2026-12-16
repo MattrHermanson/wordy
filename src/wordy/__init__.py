@@ -1,2 +1,1 @@
-def main() -> None:
-    print("Hello from wordy!")
+"""Wordy: transcribe and edit an audio file, fully offline."""

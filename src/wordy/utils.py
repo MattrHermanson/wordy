@@ -43,9 +43,7 @@ def _load_image(name: str, color: str) -> Image.Image:
     return solid
 
 
-def load_icon(
-    name: str, size: tuple[int, int], color: str | tuple[str, str]
-) -> ctk.CTkImage:
+def load_icon(name: str, size: tuple[int, int], color: str | tuple[str, str]) -> ctk.CTkImage:
     light_color, dark_color = (color, color) if isinstance(color, str) else color
     return ctk.CTkImage(
         light_image=_load_image(name, light_color),

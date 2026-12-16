@@ -16,7 +16,9 @@ def main() -> None:
     parser.add_argument(
         "--tour", action="store_true", help="show the coach-mark tour even if already completed"
     )
-    parser.add_argument("--open", dest="open_path", metavar="PATH", help="open an audio file on launch")
+    parser.add_argument(
+        "--open", dest="open_path", metavar="PATH", help="open an audio file on launch"
+    )
     args = parser.parse_args()
 
     from wordy.app import App

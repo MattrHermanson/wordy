@@ -45,8 +45,7 @@ class TipSpec:
 # Resolved lazily at show time: ChatView bubbles are rebuilt as the session changes.
 ANCHORS = {
     "nofile.open": lambda app: app.no_file_screen.landing_button,
-    "chat.top": lambda app: app.main_screen.chat.first_tip_anchor()
-    or app.main_screen.chat,
+    "chat.top": lambda app: app.main_screen.chat.first_tip_anchor() or app.main_screen.chat,
     "scrubber.controls": lambda app: app.main_screen.scrubber.play_button,
 }
 
@@ -289,7 +288,7 @@ class TipManager:
     def _resolve_target(self, spec: TipSpec) -> tk.Widget | None:
         try:
             target = ANCHORS[spec.anchor](self.app)
-        except (KeyError, AttributeError, tk.TclError):
+        except KeyError, AttributeError, tk.TclError:
             return None
         if target is None:
             return None
