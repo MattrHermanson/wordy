@@ -1,88 +1,143 @@
-<p align="center">
-  <img src="src/wordy/app/assets/github-banner.png" width="100%" alt="Wordy — User-friendly transcription on any laptop">
+<a id="top"></a>
+
+<div align="center">
+
+<img src="src/wordy/app/assets/github-banner.png" width="100%" alt="Wordy — User-friendly transcription on any laptop">
+
+<br>
+<br>
+
+<p>
+  <img src="https://img.shields.io/badge/status-alpha-orange?style=flat-square" alt="Status: alpha">
+  <img src="https://img.shields.io/badge/python-3.15-3776AB?style=flat-square&logo=python&logoColor=white" alt="Python 3.15">
+  <img src="https://img.shields.io/badge/platform-macOS%20%7C%20Windows%20%7C%20Linux-lightgrey?style=flat-square" alt="Platforms: macOS, Windows, Linux">
+  <img src="https://img.shields.io/badge/runs-100%25%20offline-2ea44f?style=flat-square" alt="Runs 100% offline">
 </p>
 
-<p align="center">
-Wordy turns recordings into clean, editable transcripts without sending your audio to the cloud. It runs fully offline on your own machine, splits conversations by speaker, and keeps the editing tools close to the words so you can move from audio to draft quickly.
+<h3>Clean, editable transcripts without sending your audio to the cloud.</h3>
+
+<p>
+  Wordy runs fully offline on your own machine, splits conversations by speaker,<br>
+  and keeps the editing tools close to the words so you can move from audio to draft quickly.
 </p>
+
+<p>
+  <a href="#why-wordy"><b>Why Wordy</b></a> ·
+  <a href="#features"><b>Features</b></a> ·
+  <a href="#install"><b>Install</b></a> ·
+  <a href="#run-from-source"><b>Run from source</b></a> ·
+  <a href="#build-a-desktop-app"><b>Build</b></a>
+</p>
+
+</div>
+
+<!-- Add a screenshot or short GIF of the editor here, for example:
+<p align="center">
+  <img src="docs/demo.gif" width="85%" alt="Editing a transcript in Wordy">
+</p>
+-->
 
 > [!NOTE]
 > Wordy was not designed to be the best, error-free transcriber. It was made to be light and simple. Expect transcription mistakes, but fixing errors should be quick and easy.
 
 ## Why Wordy
 
-- **Private by design** — transcription and speaker diarization run locally. Your audio never leaves your computer.
-- **Works without a connection** — Everything runs one your device so you can keep working without a connection.
-- **Built for interviews and conversations** — speaker labels, word-level timestamps, and readable transcript bubbles make long recordings easier to navigate.
-- **Editing without friction** — fix words and speaker names in place, jump around the audio, and export a plain-text transcript when you are done.
+- 🔒 **Private by design** — transcription and speaker diarization run locally. Your audio never leaves your computer.
+- ✈️ **Works without a connection** — everything runs on your device, so you can keep working offline.
+- 🗣️ **Built for interviews and conversations** — speaker labels, word-level timestamps, and readable transcript bubbles make long recordings easier to navigate.
+- ✏️ **Editing without friction** — fix words and speaker names in place, jump around the audio, and export a plain-text transcript when you are done.
 
 ## Features
 
 <table>
   <tr>
-    <td width="50%">
-      <h3>🎙️ Offline Transcription</h3>
-      Local speech-to-text powered by Whisper with word-level timestamps and PyAnnote speaker diarization.
+    <td width="50%" valign="top">
+      <h3 align="center">🎙️ Offline Transcription</h3>
+      <p align="center">Local speech-to-text powered by Whisper with word-level timestamps and PyAnnote speaker diarization.</p>
     </td>
-    <td width="50%">
-      <h3>💬 Easy Editing</h3>
-      Click into any transcript segment to fix text or rename speakers.
+    <td width="50%" valign="top">
+      <h3 align="center">💬 Easy Editing</h3>
+      <p align="center">Click into any transcript segment to fix text or rename speakers.</p>
     </td>
   </tr>
   <tr>
-    <td width="50%">
-      <h3>⏯️ Synced Playback</h3>
-      Navigate audio effortlessly with a timeline scrubber tied to the transcript for easy transcription correction.
+    <td width="50%" valign="top">
+      <h3 align="center">⏯️ Synced Playback</h3>
+      <p align="center">Navigate audio effortlessly with a timeline scrubber tied to the transcript for easy transcription correction.</p>
     </td>
-    <td width="50%">
-      <h3>💾 Auto-Save & Export</h3>
-      Autosave lets you resume anytime, with clean <code>.txt</code> export options when finished.
+    <td width="50%" valign="top">
+      <h3 align="center">💾 Auto-Save &amp; Export</h3>
+      <p align="center">Autosave lets you resume anytime, with clean <code>.txt</code> export options when finished.</p>
     </td>
   </tr>
 </table>
 
 ## Install
 
-Installation instructions for macOS, Windows, and Linux are coming soon. This section will be filled in before the alpha is distributed.
+> [!IMPORTANT]
+> Installation instructions are coming soon and will be added before the alpha is distributed. In the meantime, you can [run Wordy from source](#run-from-source).
 
-### macOS
+<details>
+<summary><b>🍎 macOS</b></summary>
+<br>
 
 _TODO: Add macOS installation instructions._
 
-### Windows
+</details>
+
+<details>
+<summary><b>🪟 Windows</b></summary>
+<br>
 
 _TODO: Add Windows installation instructions._
 
-### Linux
+</details>
+
+<details>
+<summary><b>🐧 Linux</b></summary>
+<br>
 
 _TODO: Add Linux installation instructions._
 
+</details>
+
 ## Run from source
 
-Wordy requires Python 3.15 and uses [uv](https://docs.astral.sh/uv/) for dependency management.
+**Requirements:** Python 3.15 and [uv](https://docs.astral.sh/uv/) for dependency management.
 
 ```bash
 uv sync
 uv run main
 ```
 
-Useful options:
+### Options
 
-```bash
-uv run main --cpu                    # force CPU instead of CUDA/MPS
-uv run main --open path/to/audio.mp3 # open a file on launch
-uv run main --reset-tips --tour      # replay the first-run tips
-```
+| Command | What it does |
+| :--- | :--- |
+| `uv run main --cpu` | Force CPU instead of CUDA/MPS |
+| `uv run main --open path/to/audio.mp3` | Open a file on launch |
+| `uv run main --reset-tips --tour` | Replay the first-run tips |
 
-GPU acceleration is used automatically when available (CUDA, then Apple MPS), with CPU as the fallback.
+> [!TIP]
+> GPU acceleration is used automatically when available (CUDA, then Apple MPS), with CPU as the fallback.
 
 ## Build a desktop app
 
-The app can be packaged as a standalone desktop bundle with PyInstaller:
+Package Wordy as a standalone desktop bundle with PyInstaller:
 
 ```bash
 uv sync --locked
 uv run pyinstaller --clean --noconfirm Wordy.spec
 ```
 
-Builds are created in `dist/`: `Wordy.app` on macOS, and `dist/Wordy/` on Windows and Linux.
+| Platform | Output |
+| :--- | :--- |
+| macOS | `dist/Wordy.app` |
+| Windows | `dist/Wordy/` |
+| Linux | `dist/Wordy/` |
+
+---
+
+<p align="center">
+  <a href="#top">⬆ Back to top</a>
+</p>
