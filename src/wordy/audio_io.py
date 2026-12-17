@@ -1,7 +1,8 @@
 from pathlib import Path
 
-import librosa
 import numpy as np
+import soundfile as sf
+import soxr
 
 from wordy.config import SAMPLE_RATE
 
@@ -26,10 +27,22 @@ VIDEO_EXTENSIONS = frozenset(
 
 def load_audio(path: str) -> np.ndarray:
     """Decode an audio or video file to 16 kHz mono float32 samples."""
-    if Path(path).suffix.lower() in VIDEO_EXTENSIONS:
-        return _load_video_audio(path)
-    y, _ = librosa.load(path, sr=SAMPLE_RATE, mono=True)
-    return y
+    if Path(path).suffix.lower() not in VIDEO_EXTENSIONS:
+        try:
+            return _load_audio_file(path)
+        except sf.LibsndfileError:
+            # Unsupported container/codec: fall through to the torchcodec decoder.
+            pass
+    return _load_video_audio(path)
+
+
+def _load_audio_file(path: str) -> np.ndarray:
+    """Decode an audio file with libsndfile and resample it to 16 kHz mono."""
+    data, sr = sf.read(path, dtype="float32", always_2d=True)
+    mono = data.mean(axis=1, dtype=np.float32)
+    if sr != SAMPLE_RATE:
+        mono = soxr.resample(mono, sr, SAMPLE_RATE, quality="VHQ")
+    return np.ascontiguousarray(mono, dtype=np.float32)
 
 
 def _load_video_audio(path: str) -> np.ndarray:
