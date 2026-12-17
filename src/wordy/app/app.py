@@ -64,7 +64,7 @@ from wordy.config import SAMPLE_RATE, asset, pick_device
 from wordy.playback import PlaybackManager
 from wordy.session import SessionManager
 from wordy.settings import SettingsStore
-from wordy.utils import fmt, fmt_duration, load_icon, load_image, load_photo_icon
+from wordy.utils import cached_photo_icon, fmt, fmt_duration, load_icon, load_image
 
 # Worker stages in execution order, with each stage's share of overall progress
 # (the weights sum to 1.0).
@@ -573,7 +573,11 @@ class App(tk.Tk):
                 # Do not let a transient player error kill the Tk refresh loop.
                 traceback.print_exc()
 
-        self._tick_job = self.after(100, self._tick)
+        # Nothing is in motion when the worker is idle and playback is paused: a slow tick
+        # keeps the loop alive (playback state changes reach the UI directly) without
+        # waking the CPU ten times a second.
+        active = self.busy or (self.playback is not None and self.playback.is_playing)
+        self._tick_job = self.after(100 if active else 500, self._tick)
 
     def _commit_all_edits(self) -> None:
         """Commit any in-progress text or speaker edit in the chat view."""
@@ -1051,7 +1055,6 @@ else:
     RIGHT_CLICK_EVENTS = ("<Button-3>",)
 
 WORD_RE = re.compile(r"\S+")  # one match == one word of a bubble's text
-WORD_TAG_RE = re.compile(r"^b(\d+)_w(\d+)$")  # tag name: b<bubble index>_w<word index>
 
 
 class Bubble(ctk.CTkFrame):
@@ -1060,6 +1063,37 @@ class Bubble(ctk.CTkFrame):
     layout never change."""
 
     BODY_BG = theme("surface")
+
+    # Fonts and copy icons are identical for every bubble, so they are created once and
+    # shared (a long transcript would otherwise create thousands of Tcl font and image
+    # objects). _shared_fonts is keyed by the widget scaling it was built for.
+    _shared_fonts: ClassVar[tuple[tkfont.Font, tkfont.Font, tkfont.Font] | None] = None
+    _shared_fonts_scale: ClassVar[float | None] = None
+
+    @classmethod
+    def _ensure_fonts(cls, scale: float) -> tuple[tkfont.Font, tkfont.Font, tkfont.Font]:
+        """Shared body/speaker/meta fonts for the given widget scaling, built on first use."""
+        if cls._shared_fonts is None or cls._shared_fonts_scale != scale:
+            body_font = font("body")
+            speaker_font = font("speaker")
+            meta_font = font("meta")
+            cls._shared_fonts = (
+                tkfont.Font(
+                    family=body_font.cget("family"), size=-round(body_font.cget("size") * scale)
+                ),
+                tkfont.Font(
+                    family=speaker_font.cget("family"),
+                    size=-round(speaker_font.cget("size") * scale),
+                    weight=speaker_font.cget("weight"),
+                ),
+                tkfont.Font(
+                    family=meta_font.cget("family"),
+                    size=-round(meta_font.cget("size") * scale),
+                    weight=meta_font.cget("weight"),
+                ),
+            )
+            cls._shared_fonts_scale = scale
+        return cls._shared_fonts
 
     def __init__(
         self,
@@ -1085,25 +1119,15 @@ class Bubble(ctk.CTkFrame):
         self._copy_visible = False
         self._copy_hovered = False
         self._span_marks: dict[int, tuple[str, str]] = {}  # bubble index -> start/end mark names
+        # Bubble index -> (start, end) char offsets within this widget's text. Word hits are
+        # resolved arithmetically from these, so no per-word Tcl tags are needed.
+        self._span_offsets: dict[int, tuple[int, int]] = {}
+        # The exact content _fill last inserted; Tk "line.char" indices are resolved against it.
+        self._widget_text = ""
         self._text_sig: tuple | None = None  # texts last rendered; None forces a rebuild
         # tk.Text does no DPI scaling of its own, so scale its font to match the CTk widgets.
         scale = ctk.ScalingTracker.get_widget_scaling(self)
-        body_font = font("body")
-        speaker_font = font("speaker")
-        meta_font = font("meta")
-        self._text_font = tkfont.Font(
-            family=body_font.cget("family"), size=-round(body_font.cget("size") * scale)
-        )
-        self._speaker_font = tkfont.Font(
-            family=speaker_font.cget("family"),
-            size=-round(speaker_font.cget("size") * scale),
-            weight=speaker_font.cget("weight"),
-        )
-        self._meta_font = tkfont.Font(
-            family=meta_font.cget("family"),
-            size=-round(meta_font.cget("size") * scale),
-            weight=meta_font.cget("weight"),
-        )
+        self._text_font, self._speaker_font, self._meta_font = Bubble._ensure_fonts(scale)
 
         self.columnconfigure(0, weight=1)
         self.rowconfigure(0, weight=1)
@@ -1236,8 +1260,9 @@ class Bubble(ctk.CTkFrame):
 
     def _reload_copy_icons(self) -> None:
         compact = ICON_SIZES["compact"]
-        self._copy_icon = load_photo_icon(ICON_ASSETS["copy"], compact, resolve("secondary"))
-        self._copy_hover_icon = load_photo_icon(ICON_ASSETS["copy"], compact, resolve("primary"))
+        # Cached: one shared PhotoImage per (icon, size, color) instead of two per bubble.
+        self._copy_icon = cached_photo_icon(ICON_ASSETS["copy"], compact, resolve("secondary"))
+        self._copy_hover_icon = cached_photo_icon(ICON_ASSETS["copy"], compact, resolve("primary"))
 
     def _apply_copy_button_theme(self) -> None:
         self.copy_button.configure(
@@ -1430,25 +1455,38 @@ class Bubble(ctk.CTkFrame):
         tw.configure(state="disabled", insertwidth=0, cursor="xterm")
         self.after_idle(self._refresh_bubble_hover)
 
+    def set_speaker_name(self, name: str) -> None:
+        """Rename the speaker shown in this bubble without rebuilding the widget."""
+        if name == self.speaker_name:
+            return
+        self.speaker_name = name
+        self.key = (self.key[0], name, self.key[2])
+        if not self._editing_speaker:
+            self._render_speaker()
+
     def refresh_font(self) -> None:
-        """Update the tk.Text fonts and body row height after global font size changes."""
+        """Update the shared tk.Text fonts and body row height after global font size changes.
+        The fonts are shared by every bubble, so they are only reconfigured when the theme
+        parameters actually changed; every text widget reflows at once when they are."""
         scale = ctk.ScalingTracker.get_widget_scaling(self)
-        body_font = font("body")
-        speaker_font = font("speaker")
-        meta_font = font("meta")
-        self._text_font.configure(size=-round(body_font.cget("size") * scale))
-        self._speaker_font.configure(
-            size=-round(speaker_font.cget("size") * scale),
-            weight=speaker_font.cget("weight"),
-        )
-        self._meta_font.configure(
-            size=-round(meta_font.cget("size") * scale),
-            weight=meta_font.cget("weight"),
-        )
-        self.speaker_label.configure(font=self._speaker_font)
-        self.speaker_label.tag_configure("speaker_meta", font=self._meta_font)
+        text_font, speaker_font, meta_font = Bubble._ensure_fonts(scale)
+        for shared, role in (
+            (text_font, "body"),
+            (speaker_font, "speaker"),
+            (meta_font, "meta"),
+        ):
+            role_font = font(role)
+            desired = (
+                role_font.cget("family"),
+                -round(role_font.cget("size") * scale),
+                role_font.cget("weight"),
+            )
+            if (shared.cget("family"), shared.cget("size"), shared.cget("weight")) != desired:
+                shared.configure(family=desired[0], size=desired[1], weight=desired[2])
+        self.speaker_label.configure(font=speaker_font)
+        self.speaker_label.tag_configure("speaker_meta", font=meta_font)
         if self._text is not None:
-            self._text.configure(font=self._text_font)
+            self._text.configure(font=text_font)
             self._fit(self._text, self._text.winfo_width(), force=True)
 
     def focus_text(self) -> None:
@@ -1510,20 +1548,27 @@ class Bubble(ctk.CTkFrame):
             self._apply_bubble_theme()
 
     def _fill(self, tw: tk.Text, indices: list[int]) -> None:
-        """Insert the text of the given bubbles, tagging every word with its bubble/word index.
-        Marks surround each bubble's span so an in-place edit can update each one. Whitespace is
-        preserved exactly."""
+        """Insert the text of the given bubbles as plain text, recording each bubble's span as
+        both Tk marks (so an in-place edit can extract each bubble's text) and char offsets (so
+        word clicks resolve without per-word Tcl tags). Whitespace is preserved exactly."""
         tw.configure(state="normal")
         tw.delete("1.0", "end")
         for start_mark, end_mark in self._span_marks.values():
             tw.mark_unset(start_mark)
             tw.mark_unset(end_mark)
         self._span_marks = {}
+        self._span_offsets = {}
+        pos = 0
+        parts: list[str] = []
         for n, bi in enumerate(indices):
             if n:
                 tw.insert("end", " ")  # separator between merged bubbles
+                pos += 1
+                parts.append(" ")
+            text = self.chat.bubble_text(bi)
+            parts.append(text)
             start = tw.index("end-1c")
-            self._insert_bubble_text(tw, bi)
+            tw.insert("end", text)
             end = tw.index("end-1c")
             start_mark, end_mark = f"bubble_{bi}_start", f"bubble_{bi}_end"
             tw.mark_set(start_mark, start)
@@ -1531,24 +1576,11 @@ class Bubble(ctk.CTkFrame):
             tw.mark_set(end_mark, end)
             tw.mark_gravity(end_mark, "right")
             self._span_marks[bi] = (start_mark, end_mark)
+            self._span_offsets[bi] = (pos, pos + len(text))
+            pos += len(text)
+        self._widget_text = "".join(parts)
         tw.edit_modified(False)
         tw.configure(state="disabled")
-
-    def _insert_bubble_text(self, tw: tk.Text, bi: int) -> None:
-        """Insert one bubble's text, tagging every word with its bubble/word index."""
-        # One insert call with alternating (text, tags) arguments: a Tcl call per word is slow.
-        text = self.chat.bubble_text(bi)
-        parts: list = []
-        pos = 0
-        for k, m in enumerate(WORD_RE.finditer(text)):
-            if m.start() > pos:
-                parts += [text[pos : m.start()], ""]
-            parts += [m.group(), f"b{bi}_w{k}"]
-            pos = m.end()
-        if pos < len(text):
-            parts += [text[pos:], ""]
-        if parts:
-            tw.insert("end", *parts)
 
     def _fit(self, tw: tk.Text, width: int, force: bool = False) -> None:
         """Set height to the exact wrapped-line count. Re-measure only on width change unless
@@ -1573,9 +1605,9 @@ class Bubble(ctk.CTkFrame):
         if self.edit_widget is tw:
             self._fit(tw, tw.winfo_width(), force=True)
 
-    @staticmethod
-    def _word_at_xy(tw: tk.Text, x: int, y: int) -> tuple[int, int] | None:
-        """(bubble, word) index under the pointer, else the nearest neighbour."""
+    def _word_at_xy(self, tw: tk.Text, x: int, y: int) -> tuple[int, int] | None:
+        """(bubble, word) index under the pointer, else the nearest neighbour. Resolved from
+        char offsets against the bubble spans, so no per-word Tcl tags are needed."""
         idx = tw.index(f"@{x},{y}")
         for probe in (idx, f"{idx}-1c", f"{idx}+1c"):
             bbox = tw.bbox(probe)
@@ -1584,15 +1616,55 @@ class Bubble(ctk.CTkFrame):
             bx, by, bw, bh = bbox
             if not (bx - 2 <= x <= bx + bw + 2 and by <= y <= by + bh):
                 continue
-            for tag in tw.tag_names(probe):
-                m = WORD_TAG_RE.match(tag)
-                if m:
-                    return int(m.group(1)), int(m.group(2))
+            hit = self._word_at_index(tw, probe)
+            if hit is not None:
+                return hit
         return None
 
-    @staticmethod
-    def _word_at(tw: tk.Text, event) -> tuple[int, int] | None:
-        return Bubble._word_at_xy(tw, event.x, event.y)
+    def _word_at_index(self, tw: tk.Text, index: str) -> tuple[int, int] | None:
+        """(bubble, word) index containing the char at `index`, or None on whitespace."""
+        offset = self._char_offset(tw, index)
+        if offset is None:
+            return None
+        for bi in self.indices:
+            start, end = self._span_offsets.get(bi, (0, 0))
+            if offset < start:
+                return None
+            if offset >= end:
+                continue
+            rel = offset - start
+            for k, m in enumerate(WORD_RE.finditer(self.chat.bubble_text(bi))):
+                if m.start() <= rel < m.end():
+                    return bi, k
+            return None
+        return None
+
+    def _char_offset(self, tw: tk.Text, index: str) -> int | None:
+        """Absolute char offset of a Tk index in this widget's text, computed against the
+        exact content _fill inserted (a Tcl count call returns nothing for some valid index
+        pairs, e.g. equal indices)."""
+        try:
+            line_no = int(tw.index(index).split(".")[0]) - 1
+            char_no = int(tw.index(index).split(".")[1])
+        except ValueError, IndexError, tk.TclError:
+            return None
+        lines = self._widget_text.split("\n")
+        if not 0 <= line_no < len(lines) or not 0 <= char_no <= len(lines[line_no]):
+            return None
+        return char_no + sum(len(part) + 1 for part in lines[:line_no])
+
+    def _word_at(self, tw: tk.Text, event) -> tuple[int, int] | None:
+        return self._word_at_xy(tw, event.x, event.y)
+
+    def _word_char_range(self, bi: int, k: int) -> tuple[int, int] | None:
+        """Absolute char offsets of word `k` of bubble `bi` within this widget's text."""
+        span = self._span_offsets.get(bi)
+        if span is None:
+            return None
+        for n, m in enumerate(WORD_RE.finditer(self.chat.bubble_text(bi))):
+            if n == k:
+                return span[0] + m.start(), span[0] + m.end()
+        return None
 
     def _set_hover(self, tw: tk.Text, hit: tuple[int, int] | None) -> None:
         if hit == tw._wordy_hover:
@@ -1600,9 +1672,9 @@ class Bubble(ctk.CTkFrame):
         tw._wordy_hover = hit
         tw.tag_remove("hover", "1.0", "end")
         if hit:
-            ranges = tw.tag_ranges(f"b{hit[0]}_w{hit[1]}")
-            if ranges:
-                tw.tag_add("hover", ranges[0], ranges[1])
+            span = self._word_char_range(*hit)
+            if span is not None:
+                tw.tag_add("hover", f"1.0 + {span[0]}c", f"1.0 + {span[1]}c")
         tw.configure(cursor="hand2" if hit else "xterm")
 
     def _on_motion(self, tw: tk.Text, event) -> None:
@@ -1712,11 +1784,14 @@ class Bubble(ctk.CTkFrame):
 
 class ChatView(ctk.CTkFrame):
     """Transcript view. Header: any click edits the speaker name in place; word: click edits at
-    that word, right-click plays with the configured context. Word tags are b<bubble>_w<word>,
-    mapping to bubble["words"][N]."""
+    that word, right-click plays with the configured context. Word hits map to
+    bubble["words"][N] via char offsets recorded per bubble. Committed edits are written back
+    to the session file on disk through a short debounced save; file switch and quit still
+    flush synchronously as the backstop."""
 
     SCROLL_TOP_MARGIN = 16
     SCROLL_STEP = 24  # pixels per wheel unit
+    SAVE_DEBOUNCE_MS = 400  # coalesce rapid edit commits into one atomic session write
 
     def __init__(
         self,
@@ -1744,6 +1819,7 @@ class ChatView(ctk.CTkFrame):
         self._scroll_tween: Tween | None = None
         self._scroll_from = 0.0
         self._scroll_target = 0.0
+        self._save_job: str | None = None  # after() id of the pending debounced session save
 
         self._canvas = tk.Canvas(
             self,
@@ -1811,8 +1887,30 @@ class ChatView(ctk.CTkFrame):
         self.render_bubbles(self.session.bubbles, self.session.speakers)
 
     def attach_empty(self) -> None:
+        # A pending debounced save belongs to the previous session; App.flush() on file switch
+        # has already written it out synchronously.
+        self._cancel_session_save()
         self.clear_bubbles()
         self.session = None
+
+    def _schedule_session_save(self) -> None:
+        """Write edits to the session file on disk shortly after they commit. One atomic write
+        per burst of edits keeps the UI responsive on large transcripts."""
+        if self._save_job is None:
+            self._save_job = self.after(self.SAVE_DEBOUNCE_MS, self._flush_session_save)
+
+    def _flush_session_save(self) -> None:
+        self._save_job = None
+        if self.session is not None and self.session.is_dirty():
+            self.session.flush()
+
+    def _cancel_session_save(self) -> None:
+        if self._save_job is not None:
+            try:
+                self.after_cancel(self._save_job)
+            except tk.TclError:
+                pass  # the job already fired
+            self._save_job = None
 
     def render_bubbles(self, bubbles: list[dict], speakers: dict[str, str]) -> None:
         """Render contiguous same-name bubbles as one Bubble in that name's lane, reusing
@@ -2113,14 +2211,6 @@ class ChatView(ctk.CTkFrame):
         self._speaker_edit_widget = None
         widget.leave_speaker_edit()
 
-    def _rename_speakers(self, ids: list[str], new_name: str) -> None:
-        if self.session is None:
-            return
-        for pid in ids:
-            self.session.update_speaker_name(pid, new_name)
-        self.session.save()
-        self.render_bubbles(self.session.bubbles, self.session.speakers)
-
     def get_bubble(self, index: int) -> dict:
         """Session bubble `index`, falling back to the data last passed to render_bubbles()."""
         b = self.session.get_bubble(index) if self.session is not None else None
@@ -2242,6 +2332,47 @@ class ChatView(ctk.CTkFrame):
         new_text = new_text.strip()
         if new_text and new_text != self.bubble_text(index) and self.session is not None:
             self.session.update_bubble(index, text=new_text)
+            self._schedule_session_save()
+
+    def _rename_speakers(self, ids: list[str], new_name: str) -> None:
+        """Persist the rename and update the affected headers in place. A full rebuild is only
+        needed when the rename would change lane identity or merge adjacent groups."""
+        if self.session is None:
+            return
+        for pid in ids:
+            self.session.update_speaker_name(pid, new_name)
+        self._speakers = self.session.speakers
+        self._schedule_session_save()
+        renames = {pid: new_name for pid in ids}
+        if self._rename_needs_rebuild(renames):
+            self.render_bubbles(self.session.bubbles, self.session.speakers)
+            return
+        for widget in self._bubbles:
+            if any(self.get_bubble(i).get("speaker", "") in renames for i in widget.indices):
+                widget.set_speaker_name(new_name)
+
+    def _rename_needs_rebuild(self, renames: dict[str, str]) -> bool:
+        """True when the rename cannot be applied by updating headers in place: renaming the
+        first speaker changes which lane is "left", and adjacent widgets that come to share a
+        display name must merge into one."""
+        if not self._bubble_data:
+            return False
+        first_pid = self._bubble_data[0].get("speaker", "")
+        if first_pid in renames:
+            return True
+        previous_name: str | None = None
+        for widget in self._bubbles:
+            names = {
+                renames.get(self.get_bubble(i).get("speaker", ""), widget.speaker_name)
+                for i in widget.indices
+            }
+            if len(names) > 1:
+                return True  # the widget's bubbles would no longer share one display name
+            name = names.pop()
+            if name == previous_name:
+                return True  # adjacent groups must merge
+            previous_name = name
+        return False
 
     def _on_global_click(self, event) -> None:
         """A click anywhere except in the active editor commits the edit."""
@@ -2333,6 +2464,7 @@ class Scrubber(ctk.CTkFrame):
         self._position_tween: Tween | None = None
         self._position_from = 0.0
         self._position_target = 0.0
+        self._refresh_state: tuple[float, str] | None = None  # last applied (fraction, label)
 
         self.columnconfigure(0, weight=0)
         self.columnconfigure(1, weight=1)
@@ -2476,7 +2608,12 @@ class Scrubber(ctk.CTkFrame):
             self._pause_callback()
 
     def set_playing(self, is_playing: bool) -> None:
-        self._is_playing = bool(is_playing)
+        # Guarded: App._tick mirrors this every tick; reconfiguring the button each time is
+        # pure Tcl churn while paused.
+        is_playing = bool(is_playing)
+        if self._is_playing == is_playing:
+            return
+        self._is_playing = is_playing
         self.play_button.configure(image=self.pause_icon if self._is_playing else self.play_icon)
 
     def set_total_duration(self, duration: float | None) -> None:
@@ -2566,9 +2703,15 @@ class Scrubber(ctk.CTkFrame):
         duration = self._total_duration
         fraction = self._display_position / duration if duration else 0.0
         fraction = max(0.0, min(1.0, fraction))
+        text = self._get_time_label_text()
+        # The 10 Hz mirror tick calls this while paused too; skip when the display state is
+        # unchanged so an idle UI does no Tcl work.
+        if (fraction, text) == self._refresh_state:
+            return
+        self._refresh_state = (fraction, text)
         self._bar.set(fraction)
         self._playhead.place(relx=fraction, rely=0.5, anchor="center")
-        self._time_label.configure(text=self._get_time_label_text())
+        self._time_label.configure(text=text)
 
     def reset(self) -> None:
         self._cancel_position_animation()

@@ -276,6 +276,32 @@ class SettingsStore:
             callback(validated)
         return True
 
+    def set_many(self, values: dict[str, Any]) -> None:
+        """Validate, persist, and notify for several settings with one atomic save. Callers
+        changing multiple settings at once avoid one full file write per key."""
+        validated: dict[str, Any] = {}
+        previous: dict[str, Any] = {}
+        for key, value in values.items():
+            if key not in SETTINGS_BY_KEY:
+                raise KeyError(f"Unknown setting: {key!r}")
+            checked = SETTINGS_BY_KEY[key].validate(value)
+            if self._values[key] != checked:
+                validated[key] = checked
+                previous[key] = self._values[key]
+        if not validated:
+            return
+        for key, value in validated.items():
+            self._values[key] = value
+        try:
+            self.save()
+        except OSError:
+            for key, value in previous.items():
+                self._values[key] = value
+            raise
+        for key, value in validated.items():
+            for callback in tuple(self._listeners.get(key, ())):
+                callback(value)
+
     def subscribe(self, key: str, callback: Callable[[Any], None]) -> None:
         if key not in SETTINGS_BY_KEY:
             raise KeyError(f"Unknown setting: {key!r}")

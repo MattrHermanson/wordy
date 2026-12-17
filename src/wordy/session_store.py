@@ -55,8 +55,11 @@ def _validate_transcript_word(word) -> None:
         raise ValueError("transcript word text must be a string")
 
 
-def validate_session_data(data) -> None:
-    """Strictly validate the current session schema. Missing stages are invalid."""
+def validate_session_data(data, trusted_windows: int = 0) -> None:
+    """Strictly validate the current session schema. Missing stages are invalid.
+    `trusted_windows` is a count of leading whisper windows taken as already validated
+    (they were checked by an earlier successful save and are never mutated in place), which
+    keeps per-checkpoint saves O(new windows) instead of O(all windows)."""
     if not isinstance(data, dict):
         raise ValueError("session data must be an object")
     if data.get("schema_version") != SCHEMA_VERSION:
@@ -110,7 +113,10 @@ def validate_session_data(data) -> None:
     windows = whisper.get("windows")
     if not isinstance(windows, list):
         raise ValueError("whisper windows must be a list")
-    for window in windows:
+    # Clamp to the actual length: a shorter list than the trusted prefix (e.g. the windows
+    # were cleared) is not an error, it just means there is nothing left to trust.
+    trusted = max(0, min(trusted_windows, len(windows)))
+    for window in windows[trusted:]:
         _validate_window(window)
 
     transcript_words = data["transcript_words"]
@@ -147,10 +153,11 @@ class SessionStore:
         hash_key = hashlib.sha1(self.audio_path.encode("utf-8")).hexdigest()
         return self._store_dir / f"{hash_key}.json"
 
-    def save(self, data: dict) -> bool:
+    def save(self, data: dict, *, trusted_windows: int = 0) -> bool:
         """Save with atomic write. Invalid data raises: a save that would be refused is a
-        developer bug, not a runtime condition."""
-        validate_session_data(data)
+        developer bug, not a runtime condition. `trusted_windows` skips re-validating that
+        many leading whisper windows (they were validated by a previous successful save)."""
+        validate_session_data(data, trusted_windows=trusted_windows)
 
         try:
             write_json_atomic(self._session_path, data, prefix="session_", compact=True)

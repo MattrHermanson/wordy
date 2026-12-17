@@ -1,6 +1,7 @@
 """Whisper (word timestamps) + pyannote (speaker turns) -> speaker bubbles. Bubble: {"speaker", "start", "end", "text", "words", "edited"}; speakers maps pyannote id -> display name."""
 
 import gc
+from bisect import bisect_left
 
 import torch
 from pyannote.audio import Pipeline
@@ -289,7 +290,10 @@ def diarize(sample, device, on_progress=None, on_detail=None):
 
 
 def label_words(words: list[dict], turns, duration: float) -> list[dict]:
-    """Give every Whisper word the speaker whose turns overlap it the most."""
+    """Give every Whisper word the speaker whose turns overlap it the most. Turns come sorted
+    from pyannote and are mutually exclusive, so each word can overlap only the turns ending
+    after it starts, immediately around it — scan those with a bisect, not every turn."""
+    turn_starts = [t[0] for t in turns]
     labeled = []
     for chunk in words:
         start = chunk.get("start")
@@ -300,11 +304,17 @@ def label_words(words: list[dict], turns, duration: float) -> list[dict]:
         if not text:
             continue
 
+        # Turns are sorted by start and (being exclusive) by end too, so walking back from
+        # the last turn that starts before the word ends visits exactly the overlapping
+        # turns; the first turn that ends at or before the word starts ends the walk.
         overlap: dict[str, float] = {}
-        for t_start, t_end, spk in turns:
+        k = bisect_left(turn_starts, end) - 1
+        while k >= 0 and turns[k][1] > start:
+            t_start, t_end, spk = turns[k]
             o = min(end, t_end) - max(start, t_start)
             if o > 0:
                 overlap[spk] = overlap.get(spk, 0.0) + o
+            k -= 1
         speaker = max(overlap, key=overlap.get) if overlap else "UNKNOWN"
         labeled.append({"speaker": speaker, "start": start, "end": end, "text": text})
     return labeled

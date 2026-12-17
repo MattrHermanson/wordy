@@ -19,7 +19,7 @@ from wordy.app.theme import (
     resolve,
     theme,
 )
-from wordy.utils import load_photo_icon
+from wordy.utils import cached_photo_icon
 
 
 class TipPopup(ctk.CTkFrame):
@@ -74,8 +74,8 @@ class TipPopup(ctk.CTkFrame):
 
         dismiss_asset = ICON_ASSETS["dismiss"]
         compact = ICON_SIZES["compact"]
-        self._dismiss_icon = load_photo_icon(dismiss_asset, compact, resolve("primary"))
-        self._dismiss_hover_icon = load_photo_icon(dismiss_asset, compact, resolve("secondary"))
+        self._dismiss_icon = cached_photo_icon(dismiss_asset, compact, resolve("primary"))
+        self._dismiss_hover_icon = cached_photo_icon(dismiss_asset, compact, resolve("secondary"))
         # A plain Label gives exact pixel dimensions; CTkButton enforces a larger minimum size.
         self._button = tk.Label(
             self,

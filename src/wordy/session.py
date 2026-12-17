@@ -18,6 +18,10 @@ class SessionManager:
         self._is_dirty = False
         self.sample_rate = audio_info.get("sample_rate", 16000)
         self.duration = audio_info.get("duration", 0.0)
+        # Leading whisper windows already validated by an earlier save; keyed on the list
+        # object's identity so a replaced list (load, save_final clearing) revalidates fully.
+        self._trusted_windows_id: int | None = None
+        self._trusted_windows_count = 0
 
     def load(self) -> bool:
         data = self._store.load()
@@ -49,8 +53,18 @@ class SessionManager:
         }
 
     def save(self) -> bool:
-        saved = self._store.save(self._payload())
+        # Trust the leading windows validated by the previous successful save, but only while
+        # it is the same list object: a replaced list (loaded, or cleared by save_final) means
+        # the prefix no longer refers to data this manager already validated.
+        windows = self.whisper.get("windows")
+        trusted = 0
+        if windows is not None and id(windows) == self._trusted_windows_id:
+            trusted = min(self._trusted_windows_count, len(windows))
+        saved = self._store.save(self._payload(), trusted_windows=trusted)
         if saved:
+            if windows is not None:
+                self._trusted_windows_id = id(windows)
+                self._trusted_windows_count = len(windows)
             self._is_dirty = False
         return saved
 
@@ -102,6 +116,9 @@ class SessionManager:
         self.stages["transcribe"] = "done"
         self.stages["diarize"] = "done"
         self.whisper["windows"] = []
+        # The word timings live on in each bubble; the flat word list is only needed to
+        # resume an unfinished pipeline, so drop it to halve the stored payload.
+        self.transcript_words = []
         self.mark_dirty()
         return self.save()
 

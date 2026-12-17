@@ -42,6 +42,8 @@ class SettingsWindow(ctk.CTkToplevel):
         self._current_page: str | None = None
         self._content: ctk.CTkFrame | None = None
         self._nav_buttons: dict[str, ctk.CTkButton] = {}
+        # Output devices are enumerated once per window open; reopening picks up plugs.
+        self._device_choices: list[tuple[str, str]] | None = None
 
         self.title("Settings")
         self.geometry("780x500")
@@ -206,7 +208,11 @@ class SettingsWindow(ctk.CTkToplevel):
             return self._make_choice_field(parent, setting, options)
 
         if setting.kind == "output_device":
-            return self._make_choice_field(parent, setting, output_device_choices())
+            # PortAudio enumeration is not free; query once per window instead of on every
+            # sidebar click that lands on this page.
+            if self._device_choices is None:
+                self._device_choices = output_device_choices()
+            return self._make_choice_field(parent, setting, self._device_choices)
 
         if setting.kind == "bool":
             variable = tk.BooleanVar(master=self, value=self._settings.get(setting.key))

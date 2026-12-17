@@ -4,7 +4,7 @@ import tempfile
 from pathlib import Path
 
 import customtkinter as ctk
-from PIL import Image, ImageTk
+from PIL import Image, ImageChops, ImageTk
 
 from wordy.config import asset
 
@@ -55,29 +55,47 @@ def _load_image(name: str, color: str) -> Image.Image:
 
 def load_icon(name: str, size: tuple[int, int], color: str | tuple[str, str]) -> ctk.CTkImage:
     light_color, dark_color = (color, color) if isinstance(color, str) else color
-    return ctk.CTkImage(
-        light_image=_load_image(name, light_color),
-        dark_image=_load_image(name, dark_color),
-        size=size,
-    )
+    light_image = _cached_load_image(name, light_color)
+    # One decode when both modes want the same color; CTkImage copies on resize, so the
+    # source image is safe to share between the light and dark slots.
+    dark_image = light_image if dark_color == light_color else _cached_load_image(name, dark_color)
+    return ctk.CTkImage(light_image=light_image, dark_image=dark_image, size=size)
+
+
+_IMAGE_CACHE: dict[tuple[str, str], Image.Image] = {}
+
+
+def _cached_load_image(name: str, color: str) -> Image.Image:
+    """_load_image with a process-wide decode cache; icons are tiny and the (name, color)
+    key space is the static theme palette, so the cache stays small and bounded."""
+    key = (name, color)
+    image = _IMAGE_CACHE.get(key)
+    if image is None:
+        image = _load_image(name, color)
+        _IMAGE_CACHE[key] = image
+    return image
 
 
 def _recolor_image(image: Image.Image, mapping: dict[str, str]) -> Image.Image:
-    """Replace exact RGB colors while preserving each pixel's alpha."""
-    rgb_map = {
-        tuple(int(old[i : i + 2], 16) for i in (1, 3, 5)): tuple(
-            int(new[i : i + 2], 16) for i in (1, 3, 5)
+    """Replace exact RGB colors while preserving each pixel's alpha. Channel masks keep the
+    per-color work in C: a Python-level per-pixel pass over the wordmark costs ~150 ms and a
+    ~130 MB transient list; this is a few milliseconds."""
+    red, green, blue = image.split()[:3]
+    out = image.copy()
+    alpha = image.getchannel("A")
+    for old, new in mapping.items():
+        o = tuple(int(old[i : i + 2], 16) for i in (1, 3, 5))
+        mask = ImageChops.multiply(
+            red.point(lambda v, t=o[0]: 255 if v == t else 0),
+            ImageChops.multiply(
+                green.point(lambda v, t=o[1]: 255 if v == t else 0),
+                blue.point(lambda v, t=o[2]: 255 if v == t else 0),
+            ),
         )
-        for old, new in mapping.items()
-    }
-    recolored = Image.new("RGBA", image.size)
-    recolored.putdata(
-        [
-            (*rgb_map.get((r, g, b), (r, g, b)), alpha)
-            for r, g, b, alpha in image.get_flattened_data()
-        ]
-    )
-    return recolored
+        solid = Image.new("RGBA", image.size, new)
+        solid.putalpha(alpha)
+        out.paste(solid, mask=mask)
+    return out
 
 
 def load_image(
@@ -94,3 +112,17 @@ def load_image(
 def load_photo_icon(name: str, size: tuple[int, int], color: str) -> ImageTk.PhotoImage:
     image = _load_image(name, color).resize(size, Image.Resampling.LANCZOS)
     return ImageTk.PhotoImage(image)
+
+
+_PHOTO_ICON_CACHE: dict[tuple[str, tuple[int, int], str], ImageTk.PhotoImage] = {}
+
+
+def cached_photo_icon(name: str, size: tuple[int, int], color: str) -> ImageTk.PhotoImage:
+    """load_photo_icon with a process-wide cache: identical icons are decoded once and
+    shared, instead of once per calling widget. The cache keeps the PhotoImage alive."""
+    key = (name, size, color)
+    icon = _PHOTO_ICON_CACHE.get(key)
+    if icon is None:
+        icon = load_photo_icon(name, size, color)
+        _PHOTO_ICON_CACHE[key] = icon
+    return icon

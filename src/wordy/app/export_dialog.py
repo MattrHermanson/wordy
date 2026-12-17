@@ -242,9 +242,14 @@ class ExportDialog(ctk.CTkToplevel):
     def _remember_choices(self, fmt: str, include_speakers: bool, include_timestamps: bool) -> bool:
         """Persist the wizard's choices as the settings defaults for next time."""
         try:
-            self._settings.set("export_format", fmt)
-            self._settings.set("export_include_speakers", include_speakers)
-            self._settings.set("export_include_timestamps", include_timestamps)
+            # One atomic write for all three keys, not one full settings save per key.
+            self._settings.set_many(
+                {
+                    "export_format": fmt,
+                    "export_include_speakers": include_speakers,
+                    "export_include_timestamps": include_timestamps,
+                }
+            )
             return True
         except (OSError, ValueError) as exc:
             messagebox.showerror("Could not save settings", str(exc), parent=self)
