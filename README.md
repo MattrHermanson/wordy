@@ -21,7 +21,7 @@
   and keeps the editing tools close to the words so you can move from audio to draft quickly.
 </p>
 
-[Download Wordy v0.0.1-alpha (macOS)](https://github.com/MattrHermanson/wordy/releases/tag/v0.0.1-alpha)
+[Download Wordy v0.0.2 (macOS)](https://github.com/MattrHermanson/wordy/releases/tag/v0.0.2)
 
 <p>
   <a href="#why-wordy"><b>Why Wordy</b></a> ·
@@ -87,7 +87,7 @@ Wordy for macOS is not signed or notarized by Apple, so macOS may block it the f
 
 ### How-to
 
-1. Download the .dmg [here](https://github.com/MattrHermanson/wordy/releases/tag/v0.0.1-alpha)
+1. Download the .dmg [here](https://github.com/MattrHermanson/wordy/releases/tag/v0.0.2)
 2. Drag Wordy to your apps folder
 3. Try to open the app normally by double-clicking it.
 4. When the security popup appears, click **Done** (or **OK** on older versions), not **Move to Trash**.
