@@ -19,11 +19,10 @@ datas = [
 ] + (
     collect_data_files("customtkinter")
     + collect_data_files("pyannote.audio")
-    + collect_data_files("kernels")
 )
 
-binaries = collect_dynamic_libs("torchcodec")
-hiddenimports = collect_submodules("pyannote.audio")
+binaries = collect_dynamic_libs("torchcodec") + collect_dynamic_libs("pywhispercpp")
+hiddenimports = collect_submodules("pyannote.audio") + ["_pywhispercpp"]
 
 a = Analysis(
     ["src/wordy/main.py"],
