@@ -276,11 +276,12 @@ class App(tk.Tk):
         self._stage_detail = {}
         self._active_stage = None
         stages = {"transcribe": "pending", "diarize": "pending"}
-        saved_windows: list[dict] = []
+        progress_seconds = 0.0
+        partial_words: list[dict] = []
         saved_words: list[dict] = []
         if has_saved_session:
             stages = dict(self.session.stages)
-            saved_windows = list(self.session.whisper.get("windows", []))
+            progress_seconds, partial_words = self.session.get_resume_state()
             saved_words = list(self.session.transcript_words)
             if stages["transcribe"] == "done":
                 self._stage_status["transcribe"] = "done"
@@ -301,21 +302,21 @@ class App(tk.Tk):
 
         # Skeleton bubbles appear on a steady cadence while the worker runs.
         self._skeleton_next = time.monotonic() + SKELETON_INTERVAL_S
-        self._start_worker(path, stages, saved_windows, saved_words)
+        self._start_worker(path, stages, progress_seconds, partial_words, saved_words)
         self._schedule_poll()
 
     def _start_worker(
         self,
         path: str,
         stages: dict[str, str],
-        saved_windows: list[dict],
+        progress_seconds: float,
+        partial_words: list[dict],
         saved_words: list[dict],
     ) -> None:
         """Decode and process only unfinished stages off the UI thread; the worker only sends
         queue messages, all widget/session changes happen on the Tk thread."""
         event_queue = self._q
         force_cpu = self.force_cpu or not self.settings.get("gpu_accelerated")
-        batch_size = int(self.settings.get("whisper_batch_size"))
         num_beams = int(self.settings.get("whisper_num_beams"))
         transcribe_ack = threading.Event()
         self._transcribe_ack = transcribe_ack
@@ -336,7 +337,8 @@ class App(tk.Tk):
                     words, meta = transcribe_words(
                         audio,
                         device,
-                        saved_windows=saved_windows,
+                        progress_seconds=progress_seconds,
+                        partial_words=partial_words,
                         on_stage_status=lambda stage, status: event_queue.put(
                             ("stage", stage, status)
                         ),
@@ -344,10 +346,9 @@ class App(tk.Tk):
                             ("progress", stage, fraction)
                         ),
                         on_detail=lambda stage, text: event_queue.put(("detail", stage, text)),
-                        on_checkpoint=lambda windows, metadata: event_queue.put(
-                            ("checkpoint", windows, metadata)
+                        on_checkpoint=lambda new_words, progress, metadata: event_queue.put(
+                            ("checkpoint", new_words, progress, metadata)
                         ),
-                        batch_size=batch_size,
                         num_beams=num_beams,
                     )
                     event_queue.put(("transcribe_done", words, meta))
@@ -414,9 +415,9 @@ class App(tk.Tk):
                 if stage == self._active_stage:
                     self.main_screen.status.update_status(detail=text)
             elif kind == "checkpoint":
-                windows, metadata = message[1], message[2]
+                new_words, progress_seconds, metadata = message[1], message[2], message[3]
                 if self.session is not None:
-                    self.session.save_checkpoint(windows, metadata)
+                    self.session.save_checkpoint(new_words, progress_seconds, metadata)
             elif kind == "transcribe_done":
                 words, metadata = message[1], message[2]
                 try:
@@ -612,7 +613,7 @@ class App(tk.Tk):
             if self.session is None:
                 continue
             if kind == "checkpoint":
-                self.session.save_checkpoint(message[1], message[2])
+                self.session.save_checkpoint(message[1], message[2], message[3])
             elif kind == "transcribe_done":
                 self.session.save_transcript(message[1], message[2])
 

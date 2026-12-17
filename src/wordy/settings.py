@@ -132,22 +132,6 @@ SETTINGS: tuple[Setting, ...] = (
         default="default",
     ),
     Setting(
-        key="whisper_batch_size",
-        page="advanced",
-        label="Whisper batch size",
-        description=(
-            "Number of audio chunks processed together. Larger values may be faster but use "
-            "more memory. Applies to new transcriptions."
-        ),
-        kind="choice",
-        default="4",
-        choices=(
-            Choice("4", "4"),
-            Choice("8", "8"),
-            Choice("16", "16"),
-        ),
-    ),
-    Setting(
         key="whisper_num_beams",
         page="advanced",
         label="Whisper decoding beams",

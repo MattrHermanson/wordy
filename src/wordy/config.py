@@ -24,6 +24,10 @@ def asset(name: str) -> Path:
     return ASSETS_DIR / name
 
 
+def whisper_model_path() -> Path:
+    return MODELS_DIR / "whisper-base" / "ggml-base.bin"
+
+
 def pick_device(force_cpu: bool):
     """GPU by default (CUDA, then Apple MPS), CPU if forced or nothing else is available."""
     import torch  # imported here so the UI starts without waiting for torch
