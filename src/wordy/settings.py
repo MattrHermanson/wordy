@@ -140,11 +140,26 @@ SETTINGS: tuple[Setting, ...] = (
             "more memory. Applies to new transcriptions."
         ),
         kind="choice",
-        default="8",
+        default="4",
         choices=(
             Choice("4", "4"),
             Choice("8", "8"),
             Choice("16", "16"),
+        ),
+    ),
+    Setting(
+        key="whisper_num_beams",
+        page="advanced",
+        label="Whisper decoding beams",
+        description=(
+            "Beam width used when decoding Whisper output. 1 uses greedy decoding; 5 uses "
+            "beam search. Applies to new transcriptions."
+        ),
+        kind="choice",
+        default="5",
+        choices=(
+            Choice("1 (greedy)", "1"),
+            Choice("5 (beam search)", "5"),
         ),
     ),
     Setting(

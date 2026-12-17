@@ -112,7 +112,8 @@ def transcribe_words(
     on_progress=None,
     on_detail=None,
     on_checkpoint=None,
-    batch_size: int = 8,
+    batch_size: int = 4,
+    num_beams: int = 5,
 ) -> tuple[list[dict], dict]:
     """Run Whisper only, resuming after saved_windows. Emits each completed batch via
     on_checkpoint(windows, metadata) and returns (transcript_words, metadata)."""
@@ -166,7 +167,7 @@ def transcribe_words(
     new_count = 0
     if resume_index < total:
         preprocess_params, forward_params, _ = asr._sanitize_parameters(
-            generate_kwargs={"language": "en", "task": "transcribe"},
+            generate_kwargs={"language": "en", "task": "transcribe", "num_beams": num_beams},
             return_timestamps="word",
         )
         preprocess_params = {**asr._preprocess_params, **preprocess_params}

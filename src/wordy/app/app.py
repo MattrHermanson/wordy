@@ -316,6 +316,7 @@ class App(tk.Tk):
         event_queue = self._q
         force_cpu = self.force_cpu or not self.settings.get("gpu_accelerated")
         batch_size = int(self.settings.get("whisper_batch_size"))
+        num_beams = int(self.settings.get("whisper_num_beams"))
         transcribe_ack = threading.Event()
         self._transcribe_ack = transcribe_ack
 
@@ -347,6 +348,7 @@ class App(tk.Tk):
                             ("checkpoint", windows, metadata)
                         ),
                         batch_size=batch_size,
+                        num_beams=num_beams,
                     )
                     event_queue.put(("transcribe_done", words, meta))
                     transcribe_ack.wait()
