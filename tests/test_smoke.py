@@ -56,26 +56,27 @@ class SmokeTests(unittest.TestCase):
             audio_path = str(Path(tmp) / "audio.mp3")
             store = SessionStore(audio_path)
             base = {
-                "schema_version": 1,
+                "schema_version": 2,
                 "source": audio_path,
                 "sample_rate": 16000,
-                "duration": 0.0,
+                "duration": 0.5,
                 "stages": {"transcribe": "pending", "diarize": "pending"},
                 "transcript_words": [],
                 "speakers": {},
                 "bubbles": [],
             }
             with self.assertRaisesRegex(ValueError, "whisper missing"):
-                store.save({**base, "whisper": {"windows": []}})
+                store.save({**base, "whisper": {"partial_words": []}})
 
             valid = {
                 **base,
                 "stages": {"transcribe": "done", "diarize": "done"},
                 "whisper": {
-                    "chunk_length_s": 30,
-                    "stride_length_s": 5,
-                    "time_precision": 0.02,
-                    "windows": [],
+                    "engine": "whispercpp",
+                    "model": "ggml-base.bin",
+                    "language": "en",
+                    "progress_seconds": 0.5,
+                    "partial_words": [],
                 },
                 "transcript_words": [{"start": 0.0, "end": 0.5, "text": "hi"}],
                 "speakers": {"SPEAKER_00": "A"},

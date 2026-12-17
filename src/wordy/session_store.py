@@ -9,38 +9,43 @@ import platformdirs
 
 from wordy.utils import write_json_atomic
 
-SCHEMA_VERSION = 1
+SCHEMA_VERSION = 2
 TRANSCRIBE_STAGES = ("pending", "partial", "done")
 DIARIZE_STAGES = ("pending", "done")
+
+WHISPER_ENGINE = "whispercpp"
+WHISPER_MODEL = "ggml-base.bin"
+WHISPER_LANGUAGE = "en"
+
+
+def fresh_whisper(progress_seconds: float = 0.0) -> dict:
+    """Return a fresh v2 whisper checkpoint payload (no transcribed words yet)."""
+    return {
+        "engine": WHISPER_ENGINE,
+        "model": WHISPER_MODEL,
+        "language": WHISPER_LANGUAGE,
+        "progress_seconds": progress_seconds,
+        "partial_words": [],
+    }
 
 
 def _is_number(value) -> bool:
     return isinstance(value, (int, float)) and not isinstance(value, bool)
 
 
-def _validate_window(window) -> None:
-    if not isinstance(window, dict):
-        raise ValueError("whisper window must be an object")
-    for key in ("tokens", "token_timestamps", "stride"):
-        if key not in window:
-            raise ValueError(f"whisper window missing {key!r}")
-    tokens = window["tokens"]
-    if not isinstance(tokens, list) or not all(
-        isinstance(token, int) and not isinstance(token, bool) for token in tokens
-    ):
-        raise ValueError("whisper window tokens must be a list of integers")
-    timestamps = window["token_timestamps"]
-    if not isinstance(timestamps, list) or not all(_is_number(value) for value in timestamps):
-        raise ValueError("whisper window token_timestamps must be a list of numbers")
-    if len(tokens) != len(timestamps):
-        raise ValueError("whisper window tokens and token_timestamps must have equal length")
-    stride = window["stride"]
-    if (
-        not isinstance(stride, list)
-        or len(stride) != 3
-        or not all(_is_number(value) for value in stride)
-    ):
-        raise ValueError("whisper window stride must be a list of three numbers")
+def _validate_whisper_meta(whisper) -> None:
+    if not isinstance(whisper, dict):
+        raise ValueError("whisper must be an object")
+    for key in ("engine", "model", "language"):
+        if key not in whisper:
+            raise ValueError(f"whisper missing {key!r}")
+        if not isinstance(whisper[key], str):
+            raise ValueError(f"whisper {key} must be a string")
+    if "progress_seconds" not in whisper:
+        raise ValueError("whisper missing 'progress_seconds'")
+    progress_seconds = whisper["progress_seconds"]
+    if not _is_number(progress_seconds) or progress_seconds < 0:
+        raise ValueError("whisper progress_seconds must be a non-negative number")
 
 
 def _validate_transcript_word(word) -> None:
@@ -55,11 +60,11 @@ def _validate_transcript_word(word) -> None:
         raise ValueError("transcript word text must be a string")
 
 
-def validate_session_data(data, trusted_windows: int = 0) -> None:
+def validate_session_data(data, trusted_words: int = 0) -> None:
     """Strictly validate the current session schema. Missing stages are invalid.
-    `trusted_windows` is a count of leading whisper windows taken as already validated
+    `trusted_words` is a count of leading whisper partial_words taken as already validated
     (they were checked by an earlier successful save and are never mutated in place), which
-    keeps per-checkpoint saves O(new windows) instead of O(all windows)."""
+    keeps per-checkpoint saves O(new words) instead of O(all partial words)."""
     if not isinstance(data, dict):
         raise ValueError("session data must be an object")
     if data.get("schema_version") != SCHEMA_VERSION:
@@ -99,25 +104,17 @@ def validate_session_data(data, trusted_windows: int = 0) -> None:
         raise ValueError("diarize cannot start before transcription is done")
 
     whisper = data["whisper"]
-    if not isinstance(whisper, dict):
-        raise ValueError("whisper must be an object")
-    for key in ("chunk_length_s", "stride_length_s", "time_precision"):
-        if key not in whisper:
-            raise ValueError(f"whisper missing {key!r}")
-        if not _is_number(whisper[key]):
-            raise ValueError(f"whisper {key} must be a number")
-    if whisper["chunk_length_s"] <= 0 or whisper["stride_length_s"] < 0:
-        raise ValueError("invalid whisper chunk/stride metadata")
-    if whisper["time_precision"] <= 0:
-        raise ValueError("whisper time_precision must be positive")
-    windows = whisper.get("windows")
-    if not isinstance(windows, list):
-        raise ValueError("whisper windows must be a list")
-    # Clamp to the actual length: a shorter list than the trusted prefix (e.g. the windows
+    _validate_whisper_meta(whisper)
+    partial_words = whisper.get("partial_words")
+    if not isinstance(partial_words, list):
+        raise ValueError("whisper partial_words must be a list")
+    # Clamp to the actual length: a shorter list than the trusted prefix (e.g. the words
     # were cleared) is not an error, it just means there is nothing left to trust.
-    trusted = max(0, min(trusted_windows, len(windows)))
-    for window in windows[trusted:]:
-        _validate_window(window)
+    trusted = max(0, min(trusted_words, len(partial_words)))
+    for word in partial_words[trusted:]:
+        _validate_transcript_word(word)
+    if transcribe == "done" and partial_words:
+        raise ValueError("whisper partial_words must be empty once transcription is done")
 
     transcript_words = data["transcript_words"]
     if not isinstance(transcript_words, list):
@@ -137,6 +134,40 @@ def validate_session_data(data, trusted_windows: int = 0) -> None:
         raise ValueError("bubbles must be a list of objects")
 
 
+def _migrate_v1_to_v2(data: dict) -> dict:
+    """Upgrade a schema v1 session to v2 without losing speakers, bubbles, or edits.
+
+    Finished v1 sessions (transcribe == "done") keep their transcript state and become
+    finished v2 sessions with progress_seconds = duration and no partial_words. Pending and
+    partial v1 sessions keep their identity, stages, speakers, and bubbles, but the old
+    window checkpoint is meaningless to the new engine, so whisper resets to a fresh v2
+    payload (progress_seconds 0.0) and transcription restarts from the beginning."""
+    stages = data.get("stages")
+    if not isinstance(stages, dict):
+        raise ValueError("stages must be an object")
+    old_whisper = data.get("whisper")
+    if not isinstance(old_whisper, dict):
+        raise ValueError("whisper must be an object")
+    for key in ("chunk_length_s", "stride_length_s", "time_precision"):
+        if key not in old_whisper:
+            raise ValueError(f"whisper missing {key!r}")
+        if not _is_number(old_whisper[key]):
+            raise ValueError(f"whisper {key} must be a number")
+    if old_whisper["chunk_length_s"] <= 0 or old_whisper["stride_length_s"] < 0:
+        raise ValueError("invalid whisper chunk/stride metadata")
+    if old_whisper["time_precision"] <= 0:
+        raise ValueError("whisper time_precision must be positive")
+    if not isinstance(old_whisper.get("windows"), list):
+        raise ValueError("whisper windows must be a list")
+
+    finished = stages.get("transcribe") == "done"
+    migrated = dict(data)
+    migrated["schema_version"] = SCHEMA_VERSION
+    migrated["stages"] = dict(stages)
+    migrated["whisper"] = fresh_whisper(data.get("duration", 0.0) if finished else 0.0)
+    return migrated
+
+
 class SessionStore:
     def __init__(self, audio_path: str) -> None:
         self.audio_path = os.path.abspath(audio_path)
@@ -153,11 +184,12 @@ class SessionStore:
         hash_key = hashlib.sha1(self.audio_path.encode("utf-8")).hexdigest()
         return self._store_dir / f"{hash_key}.json"
 
-    def save(self, data: dict, *, trusted_windows: int = 0) -> bool:
+    def save(self, data: dict, *, trusted_words: int = 0) -> bool:
         """Save with atomic write. Invalid data raises: a save that would be refused is a
-        developer bug, not a runtime condition. `trusted_windows` skips re-validating that
-        many leading whisper windows (they were validated by a previous successful save)."""
-        validate_session_data(data, trusted_windows=trusted_windows)
+        developer bug, not a runtime condition. `trusted_words` skips re-validating that
+        many leading whisper partial_words (they were validated by a previous successful
+        save)."""
+        validate_session_data(data, trusted_words=trusted_words)
 
         try:
             write_json_atomic(self._session_path, data, prefix="session_", compact=True)
@@ -173,6 +205,17 @@ class SessionStore:
         try:
             with open(self._session_path, "r", encoding="utf-8") as f:
                 data = json.load(f)
+            schema_version = data.get("schema_version") if isinstance(data, dict) else None
+            if (
+                isinstance(schema_version, int)
+                and not isinstance(schema_version, bool)
+                and schema_version == 1
+            ):
+                data = _migrate_v1_to_v2(data)
+                validate_session_data(data)
+                # Persist the upgrade so v1 files become v2 on disk as soon as they load.
+                self.save(data)
+                return data
             validate_session_data(data)
             return data
         except json.JSONDecodeError:

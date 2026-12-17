@@ -1,11 +1,25 @@
-"""Session persistence via SessionStore (platform user_data_dir("Wordy")/sessions/)."""
+"""Session persistence via SessionStore (platform user_data_dir("Wordy")/sessions/).
+
+The active transcription checkpoint lives in `session.whisper`: v2 session files store
+`{"engine", "model", "language", "progress_seconds", "partial_words"}`. Resume state for an
+unfinished transcription is `session.whisper["progress_seconds"]` (seconds of audio already
+transcribed) plus `session.whisper["partial_words"]` (words produced so far); use
+`SessionManager.get_resume_state()` to read both at once.
+"""
 
 import os
 
-from wordy.session_store import SCHEMA_VERSION, SessionStore
+from wordy.session_store import SCHEMA_VERSION, SessionStore, fresh_whisper
 
 
 class SessionManager:
+    """Owns one file's session state and persists schema v2 checkpoints/finals.
+
+    Checkpoint flow: `save_checkpoint` appends only the new words from each engine
+    checkpoint; `save_transcript` records the complete word list and marks transcribe done;
+    `save_final` drops the flat word list once bubbles carry the word timings.
+    """
+
     def __init__(self, source_path: str, audio_info: dict) -> None:
         self.source_path = source_path
         self.audio_info = audio_info
@@ -13,15 +27,16 @@ class SessionManager:
         self.speakers: dict[str, str] = {}  # PyAnnote ID → display name
         self.bubbles: list[dict] = []
         self.stages: dict[str, str] = {"transcribe": "pending", "diarize": "pending"}
-        self.whisper: dict = {"windows": []}
+        self.whisper: dict = fresh_whisper()
         self.transcript_words: list[dict] = []
         self._is_dirty = False
         self.sample_rate = audio_info.get("sample_rate", 16000)
         self.duration = audio_info.get("duration", 0.0)
-        # Leading whisper windows already validated by an earlier save; keyed on the list
-        # object's identity so a replaced list (load, save_final clearing) revalidates fully.
-        self._trusted_windows_id: int | None = None
-        self._trusted_windows_count = 0
+        # Leading partial_words already validated by an earlier save; keyed on the list
+        # object's identity so a replaced list (load, save_transcript/final clearing)
+        # revalidates fully.
+        self._trusted_words_id: int | None = None
+        self._trusted_words_count = 0
 
     def load(self) -> bool:
         data = self._store.load()
@@ -32,11 +47,13 @@ class SessionManager:
         self.bubbles = data["bubbles"]
         self.stages = dict(data["stages"])
         self.whisper = dict(data["whisper"])
-        self.whisper["windows"] = list(data["whisper"]["windows"])
+        self.whisper["partial_words"] = list(data["whisper"]["partial_words"])
         self.transcript_words = data["transcript_words"]
         self._is_dirty = False
         self.sample_rate = data["sample_rate"]
         self.duration = data["duration"]
+        self._trusted_words_id = None
+        self._trusted_words_count = 0
         return True
 
     def _payload(self) -> dict:
@@ -53,18 +70,19 @@ class SessionManager:
         }
 
     def save(self) -> bool:
-        # Trust the leading windows validated by the previous successful save, but only while
-        # it is the same list object: a replaced list (loaded, or cleared by save_final) means
-        # the prefix no longer refers to data this manager already validated.
-        windows = self.whisper.get("windows")
+        # Trust the leading partial_words validated by the previous successful save, but
+        # only while it is the same list object: a replaced list (loaded, or cleared by
+        # save_transcript/save_final) means the prefix no longer refers to data this
+        # manager already validated.
+        partial_words = self.whisper.get("partial_words")
         trusted = 0
-        if windows is not None and id(windows) == self._trusted_windows_id:
-            trusted = min(self._trusted_windows_count, len(windows))
-        saved = self._store.save(self._payload(), trusted_windows=trusted)
+        if partial_words is not None and id(partial_words) == self._trusted_words_id:
+            trusted = min(self._trusted_words_count, len(partial_words))
+        saved = self._store.save(self._payload(), trusted_words=trusted)
         if saved:
-            if windows is not None:
-                self._trusted_windows_id = id(windows)
-                self._trusted_windows_count = len(windows)
+            if partial_words is not None:
+                self._trusted_words_id = id(partial_words)
+                self._trusted_words_count = len(partial_words)
             self._is_dirty = False
         return saved
 
@@ -77,27 +95,46 @@ class SessionManager:
     def _apply_whisper_meta(self, meta: dict | None) -> None:
         if not meta:
             return
-        self.whisper = {
-            "chunk_length_s": meta["chunk_length_s"],
-            "stride_length_s": meta["stride_length_s"],
-            "time_precision": meta["time_precision"],
-            "windows": self.whisper.get("windows", []),
-        }
+        for key in ("engine", "model", "language"):
+            if key in meta:
+                self.whisper[key] = meta[key]
 
-    def save_checkpoint(self, windows: list[dict], meta: dict | None = None) -> bool:
+    def get_resume_state(self) -> tuple[float, list[dict]]:
+        """Return `(progress_seconds, partial_words)` from the active whisper checkpoint.
+
+        A fresh, pending, or finished session yields `(0.0, [])` or `(duration, [])`; a
+        partial session yields the audio offset to resume from and the words already
+        produced. The same values are available directly on `self.whisper`."""
+        return self.whisper["progress_seconds"], list(self.whisper["partial_words"])
+
+    def save_checkpoint(
+        self,
+        new_words: list[dict],
+        progress_seconds: float,
+        meta: dict | None = None,
+    ) -> bool:
+        """Persist a transcription checkpoint. `new_words` must contain only words produced
+        since the previous checkpoint; they are appended to `whisper["partial_words"]`.
+        `progress_seconds` is the audio position reached (resume offset). `meta` may supply
+        `engine`, `model`, and `language` (missing keys keep their current values)."""
         self._apply_whisper_meta(meta)
-        self.whisper.setdefault("windows", []).extend(windows)
+        self.whisper.setdefault("partial_words", []).extend(new_words)
+        self.whisper["progress_seconds"] = progress_seconds
         self.stages["transcribe"] = "partial"
         self.stages["diarize"] = "pending"
         self.mark_dirty()
         return self.save()
 
     def save_transcript(self, words: list[dict], meta: dict | None = None) -> bool:
+        """Persist the completed transcription (`words` is the full word list):
+        transcript_words gets the full list, progress_seconds becomes the duration, and
+        partial_words is cleared."""
         self._apply_whisper_meta(meta)
         self.transcript_words = list(words)
         self.stages["transcribe"] = "done"
         self.stages["diarize"] = "pending"
-        self.whisper["windows"] = []
+        self.whisper["progress_seconds"] = self.duration
+        self.whisper["partial_words"] = []
         self.mark_dirty()
         return self.save()
 
@@ -115,7 +152,8 @@ class SessionManager:
             self.duration = duration
         self.stages["transcribe"] = "done"
         self.stages["diarize"] = "done"
-        self.whisper["windows"] = []
+        self.whisper["progress_seconds"] = self.duration
+        self.whisper["partial_words"] = []
         # The word timings live on in each bubble; the flat word list is only needed to
         # resume an unfinished pipeline, so drop it to halve the stored payload.
         self.transcript_words = []
