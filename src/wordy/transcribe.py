@@ -6,8 +6,6 @@ import os
 from bisect import bisect_left
 
 import numpy as np
-import torch
-from pyannote.audio import Pipeline
 
 from wordy.config import DIARIZATION_DIR, SAMPLE_RATE, whisper_model_path
 
@@ -50,7 +48,7 @@ def _extract_segment_words(pw, ctx, i_segment: int) -> tuple[list[dict], float, 
 
 def transcribe_words(
     sample,
-    device,
+    force_cpu: bool = False,
     progress_seconds: float = 0.0,
     partial_words: list[dict] | None = None,
     on_stage_status=None,
@@ -102,8 +100,7 @@ def transcribe_words(
     import _pywhispercpp as pw
     from pywhispercpp.model import Model
 
-    device_type = getattr(device, "type", device)
-    use_gpu = str(device_type) != "cpu"
+    use_gpu = not force_cpu
     beam_size = int(num_beams)
 
     model = Model(
@@ -176,17 +173,23 @@ def transcribe_words(
         if ctx is not None:
             pw.whisper_free(ctx)
         gc.collect()
-        _free_memory(device)
+        # No torch device exists in the transcription stage; nothing to clear there.
+        _free_memory()
 
     stage("transcribe", "done")
     return words, meta
 
 
-def _free_memory(device: torch.device) -> None:
+def _free_memory(device=None) -> None:
     gc.collect()
-    if device.type == "cuda":
+    device_type = getattr(device, "type", device)
+    if device_type == "cuda":
+        import torch
+
         torch.cuda.empty_cache()
-    elif device.type == "mps":
+    elif device_type == "mps":
+        import torch
+
         torch.mps.empty_cache()
 
 
@@ -224,6 +227,9 @@ def diarize_words(
 
 
 def diarize(sample, device, on_progress=None, on_detail=None):
+    import torch
+    from pyannote.audio import Pipeline
+
     diarizer = Pipeline.from_pretrained(str(DIARIZATION_DIR))
     diarizer.to(device)
     waveform = torch.from_numpy(sample).unsqueeze(0)

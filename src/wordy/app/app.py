@@ -333,10 +333,9 @@ class App(tk.Tk):
                     # Heavy imports are delayed until a transcription is actually needed.
                     from wordy.transcribe import transcribe_words
 
-                    device = pick_device(force_cpu)
                     words, meta = transcribe_words(
                         audio,
-                        device,
+                        force_cpu=force_cpu,
                         progress_seconds=progress_seconds,
                         partial_words=partial_words,
                         on_stage_status=lambda stage, status: event_queue.put(
